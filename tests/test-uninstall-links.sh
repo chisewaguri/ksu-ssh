@@ -7,7 +7,7 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 mkdir -p "$tmp/bin" "$tmp/ssh-bin"
 
 # Keep the real install link helper and unlink logic, pointed at the fixture.
-sed -n '/^link_if_unowned() {/,/^done$/p' "$root/module_data/customize.sh" |
+sed -n '/^link_if_unowned() {/,/^link_if_unowned .*passwd"/p' "$root/module_data/customize.sh" |
     sed -e "s|/data/adb/ssh/bin/\$f|$tmp/ssh-bin/\$f|g" \
         -e "s|\\\$BINDIR|$tmp/bin|g" > "$tmp/install-links"
 sed -e '1,2c\:' \
@@ -19,16 +19,17 @@ case $(uname -s) in
     *) symlinks=true ;;
 esac
 if [ "$symlinks" = true ]; then
-    ln -s /another/module/rsync "$tmp/bin/rsync"
+    ln -s /another/module/openssl "$tmp/bin/openssl"
 fi
 printf 'owned elsewhere\n' > "$tmp/bin/scp"
 
 if [ "$symlinks" = true ]; then
     sh "$tmp/install-links"
-    [ "$(readlink "$tmp/ssh-bin/rsync")" = /data/adb/ssh/usr/libexec/ssh-core/wrapper ]
+    [ "$(readlink "$tmp/ssh-bin/openssl")" = /data/adb/ssh/usr/libexec/ssh-core/wrapper ]
     [ "$(readlink "$tmp/ssh-bin/scp")" = /data/adb/ssh/usr/libexec/ssh-core/wrapper ]
     [ "$(readlink "$tmp/bin/ssh")" = /data/adb/ssh/usr/libexec/ssh-core/wrapper ]
-    [ "$(readlink "$tmp/bin/rsync")" = /another/module/rsync ] || {
+    [ "$(readlink "$tmp/bin/passwd")" = /data/adb/ssh/bin/passwd ]
+    [ "$(readlink "$tmp/bin/openssl")" = /another/module/openssl ] || {
         echo 'install overwrote a foreign symlink' >&2
         exit 1
     }
@@ -45,7 +46,8 @@ KSU=true APATCH=false sh "$tmp/uninstall"
 }
 if [ "$symlinks" = true ]; then
     [ ! -e "$tmp/bin/ssh" ] && [ ! -L "$tmp/bin/ssh" ]
-    [ "$(readlink "$tmp/bin/rsync")" = /another/module/rsync ]
+    [ ! -e "$tmp/bin/passwd" ] && [ ! -L "$tmp/bin/passwd" ]
+    [ "$(readlink "$tmp/bin/openssl")" = /another/module/openssl ]
 fi
 
 # Verify x64 maps to x86_64 in customize.sh for KernelSU and APatch installs.

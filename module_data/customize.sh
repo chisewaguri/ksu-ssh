@@ -10,10 +10,12 @@ mkdir -p "$TMPDIR" /data/adb/ssh/bin /data/adb/ssh/usr/lib /data/adb/ssh/usr/lib
 
 unzip -o "$ZIPFILE" 'common/opensshd.init' -d "$MODPATH/tmp" >&2
 unzip -o "$ZIPFILE" 'common/wrapper' -d "$MODPATH/tmp" >&2
+unzip -o "$ZIPFILE" 'common/passwd' -d "$MODPATH/tmp" >&2
 unzip -o "$ZIPFILE" "arch/$BIN_ARCH/*" -d "$TMPDIR" >&2
 
 mv "$TMPDIR/common/opensshd.init" "$MODPATH"
 mv "$TMPDIR/common/wrapper" /data/adb/ssh/usr/libexec/ssh-core
+mv "$TMPDIR/common/passwd" /data/adb/ssh/bin/
 mv "$TMPDIR/arch/$BIN_ARCH/lib"/* /data/adb/ssh/usr/lib/ || abort "cannot install SSH libraries"
 mv "$TMPDIR/arch/$BIN_ARCH/bin"/* /data/adb/ssh/usr/libexec/ssh-core/ || abort "cannot install SSH binaries"
 
@@ -35,10 +37,11 @@ link_if_unowned() {
     fi
 }
 
-for f in scp sftp sftp-server ssh ssh-keygen sshd sshd-session sshd-auth rsync; do
+for f in scp sftp sftp-server ssh ssh-keygen sshd sshd-session sshd-auth rsync openssl; do
     ln -sf /data/adb/ssh/usr/libexec/ssh-core/wrapper "/data/adb/ssh/bin/$f"
     link_if_unowned /data/adb/ssh/usr/libexec/ssh-core/wrapper "$BINDIR/$f"
 done
+link_if_unowned /data/adb/ssh/bin/passwd "$BINDIR/passwd"
 
 sed -i "s#^prefix=.*#prefix=/data/adb/ssh#" "$MODPATH/opensshd.init"
 
@@ -69,10 +72,12 @@ prepare_file() {
 }
 
 mkdir -p /data/ssh
+prepare_dir /data/ssh/etc 0:0 700
 prepare_dir /data/ssh/root 0:0 700
 prepare_dir /data/ssh/root/.ssh 0:0 700
 prepare_dir /data/ssh/shell 0:2000 750
 prepare_dir /data/ssh/shell/.ssh 0:2000 750
+prepare_file /data/ssh/etc/shadow 0:0 600
 prepare_file /data/ssh/root/.ssh/authorized_keys 0:0 600
 prepare_file /data/ssh/shell/.ssh/authorized_keys 0:2000 640
 
@@ -84,6 +89,7 @@ fi
 rm -rf "$TMPDIR" "$MODPATH/arch"
 
 chmod -R 755 /data/adb/ssh/usr/libexec/ssh-core
+chmod 755 /data/adb/ssh/bin/passwd
 chmod -R 644 /data/adb/ssh/usr/lib/*
 chmod 755 "$MODPATH/opensshd.init"
 chmod 600 /data/ssh/sshd_config
