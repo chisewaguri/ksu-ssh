@@ -24,8 +24,8 @@ PACKAGE_WANT_PREPARE=true
 define pkg-targets
 $(BUILD_DIR)/$(PACKAGE)/stamp.configured: $(SRC_DIR)/$(PACKAGE)/stamp.prepared $(call depend-built,openssl)
 	mkdir -p $(BUILD_DIR)/$(PACKAGE)
-	cd "$(BUILD_DIR)/$(PACKAGE)";                                                          \
-	PATH=$(EXTRA_PATH):$(PATH) $(SRC_DIR)/$(PACKAGE)/$(OPENSSH)/configure \
+	cd "$(BUILD_DIR)/$(PACKAGE)" &&                                                          \
+	PATH=$(EXTRA_PATH):$(PATH) LIBS=-lcrypto $(SRC_DIR)/$(PACKAGE)/$(OPENSSH)/configure \
 	  --build x86_64-pc-linux-gnu --host $(CROSS)                                          \
 	  LD="$(LD)" CC="$(CC)"                                                                \
 	  CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)"                                              \
@@ -33,22 +33,36 @@ $(BUILD_DIR)/$(PACKAGE)/stamp.configured: $(SRC_DIR)/$(PACKAGE)/stamp.prepared $
 	  --disable-utmpx --disable-utmp --disable-wtmp --disable-wtmpx                        \
 	  --sysconfdir=/data/ssh --with-pid-dir=/data/ssh                                      \
 	  --bindir=/data/adb/ssh/bin                                                           \
-	  --libexecdir=/data/adb/ssh/usr/libexec/ssh-core/ssh-core                                            \
+	  --libexecdir=/data/adb/ssh/usr/libexec/ssh-core                                      \
 	  --with-maildir=/var/mail                                                             \
-	  --with-default-path="/system/bin:/system/xbin:/system/sbin:/magisk/ssh/usr/bin"      \
-	  --with-superuser-path="/system/bin:/system/xbin:/system/sbin:/magisk/ssh/usr/bin"    \
+	  --with-default-path="/system/bin:/system/xbin:/system/sbin:/data/adb/ssh/bin:/data/adb/ksu/bin:/data/adb/ap/bin"      \
+	  --with-superuser-path="/system/bin:/system/xbin:/system/sbin:/data/adb/ssh/bin:/data/adb/ksu/bin:/data/adb/ap/bin"   \
 	  --with-privsep-user=root --with-privsep-path=/
 	sed -i -e 's:/\* #undef HAVE_MBLEN \*/:#define HAVE_MBLEN 1:'                          \
 	       -e 's:/\* #undef HAVE_ENDGRENT \*/:#define HAVE_ENDGRENT 1:'                    \
 	       -e 's:/\* #undef HAVE_BZERO \*/:#define HAVE_BZERO 1:'                          \
+	       -e 's:/\* #undef HAVE_SHADOW_H \*/:#define HAVE_SHADOW_H 1:'                    \
+	       -e 's:/\* #undef HAVE_GETSPNAM \*/:#define HAVE_GETSPNAM 1:'                    \
+	       -e 's:/\* #undef USE_SHADOW \*/:#define USE_SHADOW 1:'                          \
+	       -e 's:/\* #undef HAVE_CRYPT \*/:#define HAVE_CRYPT 1:'                          \
 	    $(BUILD_DIR)/$(PACKAGE)/config.h
 	$(make-configured-stamp)
 
 
 ifneq ($(IS_SRC_$(PACKAGE)_TARGET_PREPARED),true)
 IS_SRC_$(PACKAGE)_TARGET_PREPARED:=true
-$(SRC_DIR)/$(PACKAGE)/stamp.prepared: $(SRC_DIR)/$(PACKAGE)/stamp.unpacked
-	cd "$(SRC_DIR)/$(PACKAGE)/$(OPENSSH)"; patch -p1 < "$(ROOT_DIR)/patches/$(OPENSSH).patch"
+$(SRC_DIR)/$(PACKAGE)/stamp.patched: $(SRC_DIR)/$(PACKAGE)/stamp.unpacked \
+		$(ROOT_DIR)/patches/$(OPENSSH).patch
+	rm -rf "$(SRC_DIR)/$(PACKAGE)/$(OPENSSH)"
+	tar -xf "$(ARCHIVE_DIR)/$(ARCHIVE_NAME)" -C "$(SRC_DIR)/$(PACKAGE)"
+	cd "$(SRC_DIR)/$(PACKAGE)/$(OPENSSH)" && patch -p1 < "$(ROOT_DIR)/patches/$(OPENSSH).patch"
+	touch "$(SRC_DIR)/$(PACKAGE)/stamp.patched"
+
+$(SRC_DIR)/$(PACKAGE)/stamp.prepared: $(SRC_DIR)/$(PACKAGE)/stamp.patched \
+		$(ROOT_DIR)/overlay/openssh/android-tweaks.c \
+		$(ROOT_DIR)/overlay/openssh/android-tweaks.h
+	cp "$(ROOT_DIR)/overlay/openssh/android-tweaks.c" "$(SRC_DIR)/$(PACKAGE)/$(OPENSSH)/"
+	cp "$(ROOT_DIR)/overlay/openssh/android-tweaks.h" "$(SRC_DIR)/$(PACKAGE)/$(OPENSSH)/"
 	$(make-prepared-stamp)
 endif
 
