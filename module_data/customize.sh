@@ -1,0 +1,93 @@
+#!/system/bin/sh
+TMPDIR="$MODPATH/tmp"
+
+case "$ARCH" in
+    x64) BIN_ARCH=x86_64 ;;
+    *) BIN_ARCH=$ARCH ;;
+esac
+
+mkdir -p "$TMPDIR" /data/adb/ssh/bin /data/adb/ssh/usr/lib /data/adb/ssh/usr/libexec/ssh-core
+
+unzip -o "$ZIPFILE" 'common/opensshd.init' -d "$MODPATH/tmp" >&2
+unzip -o "$ZIPFILE" 'common/wrapper' -d "$MODPATH/tmp" >&2
+unzip -o "$ZIPFILE" "arch/$BIN_ARCH/*" -d "$TMPDIR" >&2
+
+mv "$TMPDIR/common/opensshd.init" "$MODPATH"
+mv "$TMPDIR/common/wrapper" /data/adb/ssh/usr/libexec/ssh-core
+mv "$TMPDIR/arch/$BIN_ARCH/lib"/* /data/adb/ssh/usr/lib/ || abort "cannot install SSH libraries"
+mv "$TMPDIR/arch/$BIN_ARCH/bin"/* /data/adb/ssh/usr/libexec/ssh-core/ || abort "cannot install SSH binaries"
+
+if [ "$KSU" = true ]; then
+    BINDIR=/data/adb/ksu/bin
+elif [ "$APATCH" = true ]; then
+    BINDIR=/data/adb/ap/bin
+else
+    abort "This module requires KernelSU or APatch"
+fi
+
+link_if_unowned() {
+    target=$1
+    link=$2
+    if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+        ln -s "$target" "$link"
+    elif [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ]; then
+        ln -sf "$target" "$link"
+    fi
+}
+
+for f in scp sftp sftp-server ssh ssh-keygen sshd sshd-session sshd-auth rsync; do
+    ln -sf /data/adb/ssh/usr/libexec/ssh-core/wrapper "/data/adb/ssh/bin/$f"
+    link_if_unowned /data/adb/ssh/usr/libexec/ssh-core/wrapper "$BINDIR/$f"
+done
+
+sed -i "s#^prefix=.*#prefix=/data/adb/ssh#" "$MODPATH/opensshd.init"
+
+# Take root ownership of each path component before touching or chmodding files
+# inside it so symlinks left by an older shell-owned install are never followed.
+prepare_dir() {
+    p=$1
+    owner=$2
+    mode=$3
+    if [ -L "$p" ] || { [ -e "$p" ] && [ ! -d "$p" ]; }; then
+        rm -f "$p"
+    fi
+    [ -d "$p" ] || mkdir "$p"
+    chown "$owner" "$p"
+    chmod "$mode" "$p"
+}
+
+prepare_file() {
+    p=$1
+    owner=$2
+    mode=$3
+    if [ -L "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ]; }; then
+        rm -f "$p"
+    fi
+    [ -f "$p" ] || : > "$p"
+    chown "$owner" "$p"
+    chmod "$mode" "$p"
+}
+
+mkdir -p /data/ssh
+prepare_dir /data/ssh/root 0:0 700
+prepare_dir /data/ssh/root/.ssh 0:0 700
+prepare_dir /data/ssh/shell 0:2000 750
+prepare_dir /data/ssh/shell/.ssh 0:2000 750
+prepare_file /data/ssh/root/.ssh/authorized_keys 0:0 600
+prepare_file /data/ssh/shell/.ssh/authorized_keys 0:2000 640
+
+if [ ! -f /data/ssh/sshd_config ]; then
+    unzip -o "$ZIPFILE" 'common/sshd_config' -d "$TMPDIR" >&2
+    mv "$TMPDIR/common/sshd_config" /data/ssh/
+fi
+
+rm -rf "$TMPDIR" "$MODPATH/arch"
+
+chmod -R 755 /data/adb/ssh/usr/libexec/ssh-core
+chmod -R 644 /data/adb/ssh/usr/lib/*
+chmod 755 "$MODPATH/opensshd.init"
+chmod 600 /data/ssh/sshd_config
+chown -R 0:0 /data/adb/ssh
+chown 0:0 /data/ssh/sshd_config
+
+/data/adb/ssh/bin/ssh-keygen -A >/dev/null 2>&1 || true

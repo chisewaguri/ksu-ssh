@@ -5,7 +5,7 @@ PACKAGE=openssh
 
 ARCHIVE_NAME:=$(OPENSSH).tar.gz
 #TODO: randomly select mirror?
-DOWNLOAD_URL:=ftp://mirror.hs-esslingen.de/pub/OpenBSD/OpenSSH/portable/$(ARCHIVE_NAME)
+DOWNLOAD_URL:=https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/$(ARCHIVE_NAME)
 
 CFLAGS+=-I$(BUILD_DIR)/openssl/include
 LDFLAGS+=-L$(BUILD_DIR)/openssl/
@@ -32,7 +32,8 @@ $(BUILD_DIR)/$(PACKAGE)/stamp.configured: $(SRC_DIR)/$(PACKAGE)/stamp.prepared $
 	  CPPFLAGS="$(CFLAGS) -DHAVE_ATTRIBUTE__SENTINEL__=1 -DHAVE__RES_EXTERN=1"             \
 	  --disable-utmpx --disable-utmp --disable-wtmp --disable-wtmpx                        \
 	  --sysconfdir=/data/ssh --with-pid-dir=/data/ssh                                      \
-	  --libexecdir=/system/usr/libexec/ssh-core                                            \
+	  --bindir=/data/adb/ssh/bin                                                           \
+	  --libexecdir=/data/adb/ssh/usr/libexec/ssh-core/ssh-core                                            \
 	  --with-maildir=/var/mail                                                             \
 	  --with-default-path="/system/bin:/system/xbin:/system/sbin:/magisk/ssh/usr/bin"      \
 	  --with-superuser-path="/system/bin:/system/xbin:/system/sbin:/magisk/ssh/usr/bin"    \
