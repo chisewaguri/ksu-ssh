@@ -1,3 +1,6 @@
+if [ -x /data/adb/ssh/bin/ksu-ssh-webui ]; then
+    /data/adb/ssh/bin/ksu-ssh-webui service stop >/dev/null 2>&1 || exit 1
+fi
 test -e /data/ssh/KEEP_ON_UNINSTALL || rm -rf /data/ssh
 rm -rf /data/adb/ssh
 

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>KernelSU SSH</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 id="page-title">KernelSU SSH</h1>
+  </header>
+
+  <main class="page">
+    <div class="page-panel active" data-page="home">
+      <section id="status" class="status" aria-labelledby="service-title">
+        <div class="status-head">
+          <p class="status-line">
+            <span class="dot" aria-hidden="true"></span>
+            <span id="service-title">Checking</span>
+          </p>
+          <p id="service-detail" class="status-detail" hidden></p>
+        </div>
+
+        <button id="address-row" class="address" type="button" hidden>
+          <code id="address-command"></code>
+          <span class="copy-glyph" aria-hidden="true">
+            <svg class="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8"/></svg>
+            <svg class="icon-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4.2 4.2L18.5 8"/></svg>
+          </span>
+          <span class="sr-only">Copy</span>
+        </button>
+
+        <div id="service-actions" class="service-actions" hidden>
+          <button id="service-restart" class="secondary" type="button" hidden>Restart</button>
+          <button id="service-toggle" class="primary" type="button" hidden>Start</button>
+        </div>
+      </section>
+
+      <section class="group" aria-label="Service">
+        <button id="port-row" class="row interactive" type="button">
+          <span class="row-text">Port</span>
+          <span id="port-value" class="row-value"></span>
+          <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+        <label class="row interactive">
+          <span class="row-text">Start on boot</span>
+          <input id="autostart" class="switch" type="checkbox">
+        </label>
+      </section>
+    </div>
+
+    <div class="page-panel" data-page="keys" hidden>
+      <section class="group" aria-labelledby="sign-in-heading">
+        <h2 id="sign-in-heading" class="section-label">Sign-in</h2>
+        <label class="row interactive">
+          <span class="row-text">Password sign-in</span>
+          <input id="password-auth" class="switch" type="checkbox">
+        </label>
+        <div class="row stacked">
+          <span id="root-login-label" class="row-text">Root sign-in</span>
+          <div class="segmented" role="radiogroup" aria-labelledby="root-login-label">
+            <label><input id="root-off" type="radio" name="root-login" value="disabled"><span>Off</span></label>
+            <label><input id="root-keys" type="radio" name="root-login" value="keys"><span>Key</span></label>
+            <label><input id="root-password" type="radio" name="root-login" value="password"><span>Key or password</span></label>
+          </div>
+        </div>
+      </section>
+      <h2 class="section-label">Keys</h2>
+      <div class="tabs" role="tablist" aria-label="Account">
+        <button id="root-tab" role="tab" aria-selected="true" tabindex="0" type="button">Root</button>
+        <button id="shell-tab" role="tab" aria-selected="false" tabindex="-1" type="button">Shell</button>
+      </div>
+      <div id="key-list" class="group key-list" aria-live="polite"></div>
+      <button id="add-key" class="primary wide" type="button">Add key</button>
+    </div>
+
+    <div class="page-panel" data-page="advanced" hidden>
+      <div class="editor-card">
+        <label class="editor-label" for="config-editor">/data/ssh/sshd_config</label>
+        <textarea id="config-editor" rows="16" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+      </div>
+      <button id="save-config" class="primary wide" type="button">Save</button>
+    </div>
+  </main>
+
+  <nav class="bottom-nav" aria-label="Pages">
+      <button class="nav-item active" data-target="home" aria-current="page" type="button">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="m7.5 10 3 2.5-3 2.5M13 15h3.5"/></svg></span>
+        <span>SSH</span>
+      </button>
+      <button class="nav-item" data-target="keys" type="button">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 8.2-8.2M16 7l2.5 2.5M13.5 9.5l2 2"/></svg></span>
+        <span>Access</span>
+      </button>
+      <button class="nav-item" data-target="advanced" type="button">
+        <span class="nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3.5H7A2.5 2.5 0 0 0 4.5 6v12A2.5 2.5 0 0 0 7 20.5h10a2.5 2.5 0 0 0 2.5-2.5V9z"/><path d="M14 3.5V9h5.5M8.5 13h7M8.5 16.5h5"/></svg></span>
+        <span>Config</span>
+      </button>
+  </nav>
+
+  <dialog id="key-dialog" aria-labelledby="key-dialog-title">
+    <form id="key-form" method="dialog" novalidate>
+      <h2 id="key-dialog-title">Add key for <span id="key-user">root</span></h2>
+      <textarea id="key-input" rows="5" aria-label="Public key" placeholder="ssh-ed25519 AAAA... user@host" spellcheck="false" autocapitalize="off"></textarea>
+      <p id="key-error" class="form-error" aria-live="polite"></p>
+      <div class="dialog-actions">
+        <button id="cancel-key" type="button" class="ghost">Cancel</button>
+        <button id="confirm-key" type="submit" class="primary">Add</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="port-dialog" aria-labelledby="port-dialog-title">
+    <form id="port-form" method="dialog" novalidate>
+      <h2 id="port-dialog-title">Port</h2>
+      <input id="port-input" type="number" min="1" max="65535" inputmode="numeric" aria-label="Port">
+      <p id="port-error" class="form-error" aria-live="polite"></p>
+      <div class="dialog-actions">
+        <button id="cancel-port" type="button" class="ghost">Cancel</button>
+        <button id="confirm-port" type="submit" class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="remove-key-dialog" aria-labelledby="remove-key-title">
+    <form id="remove-key-form" method="dialog">
+      <h2 id="remove-key-title">Remove key</h2>
+      <p id="remove-key-copy" class="dialog-copy"></p>
+      <div class="dialog-actions">
+        <button id="cancel-remove-key" type="button" class="ghost">Cancel</button>
+        <button id="confirm-remove-key" type="submit" class="danger">Remove</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

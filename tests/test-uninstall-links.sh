@@ -10,9 +10,16 @@ mkdir -p "$tmp/bin" "$tmp/ssh-bin"
 sed -n '/^link_if_unowned() {/,/^link_if_unowned .*passwd"/p' "$root/module_data/customize.sh" |
     sed -e "s|/data/adb/ssh/bin/\$f|$tmp/ssh-bin/\$f|g" \
         -e "s|\\\$BINDIR|$tmp/bin|g" > "$tmp/install-links"
-sed -e '1,2c\:' \
+sed -e "s|/data/adb/ssh/bin/ksu-ssh-webui|$tmp/stop-controller|g" \
+    -e '4,5c\:' \
     -e "s|BINDIR=/data/adb/ksu/bin|BINDIR=$tmp/bin|" \
     "$root/module_data/uninstall.sh" > "$tmp/uninstall"
+cat > "$tmp/stop-controller" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" > "$tmp/stopped"
+exit \${TEST_STOP_RC:-0}
+EOF
+chmod 755 "$tmp/stop-controller"
 
 case $(uname -s) in
     MINGW*|MSYS*) symlinks=false ;;
@@ -39,7 +46,23 @@ if [ "$symlinks" = true ]; then
     }
 fi
 
+# Failed stop must abort uninstall before removing commands.
+if TEST_STOP_RC=1 KSU=true APATCH=false sh "$tmp/uninstall"; then
+    echo 'uninstall succeeded after stop failed' >&2
+    exit 1
+fi
+if [ "$symlinks" = true ]; then
+    [ "$(readlink "$tmp/bin/ssh")" = /data/adb/ssh/usr/libexec/ssh-core/wrapper ] || {
+        echo 'uninstall removed links after stop failed' >&2
+        exit 1
+    }
+fi
+
 KSU=true APATCH=false sh "$tmp/uninstall"
+[ "$(cat "$tmp/stopped" 2>/dev/null || true)" = 'service stop' ] || {
+    echo 'uninstall did not stop sshd before removing files' >&2
+    exit 1
+}
 [ -f "$tmp/bin/scp" ] || {
     echo 'uninstall removed a command it did not own' >&2
     exit 1
@@ -71,5 +94,64 @@ for shebang in '#!/sbin/sh' '#!/bin/sh' '#!/usr/bin/sh'; do
         exit 1
     }
 done
+
+# Verify customize.sh prepare_dir/prepare_file do not follow symlinks left in an old shell tree.
+if [ "$symlinks" = true ]; then
+    victim=$tmp/victim
+    printf 'keep\n' > "$victim"
+    chmod 600 "$victim"
+    mkdir -p "$tmp/ssh-tree/shell/.ssh"
+    ln -s "$victim" "$tmp/ssh-tree/shell/.ssh/authorized_keys"
+    prep_script=$tmp/prep-tree
+    sed -n '/^prepare_dir() {/,/^}$/p; /^prepare_file() {/,/^}$/p' "$root/module_data/customize.sh" |
+        sed 's/chown /true /g' > "$prep_script"
+    cat >> "$prep_script" <<EOF
+prepare_dir "$tmp/ssh-tree/shell" 0:2000 750
+prepare_dir "$tmp/ssh-tree/shell/.ssh" 0:2000 750
+prepare_file "$tmp/ssh-tree/shell/.ssh/authorized_keys" 0:2000 640
+EOF
+    sh "$prep_script"
+    [ ! -L "$tmp/ssh-tree/shell/.ssh/authorized_keys" ] && [ -f "$tmp/ssh-tree/shell/.ssh/authorized_keys" ]
+    [ "$(stat -c %a "$victim")" = 600 ] || {
+        echo 'customize.sh followed symlink and changed victim permissions' >&2
+        exit 1
+    }
+    [ "$(cat "$victim")" = keep ]
+fi
+
+# Verify customize.sh's upgrade stop gate uses the bundled controller and aborts on failure.
+mkdir -p "$tmp/up-tmp/common"
+printf '#!/bin/sh\n# old-binary\nexit 0\n' > "$tmp/fake-sshd"
+cat > "$tmp/up-tmp/common/ksu-ssh-webui" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" > "$tmp/upgrade-stopped"
+exit \${TEST_UPGRADE_STOP_RC:-0}
+EOF
+chmod 755 "$tmp/fake-sshd" "$tmp/up-tmp/common/ksu-ssh-webui"
+upgrade_gate=$tmp/upgrade-gate
+{
+    printf 'abort() { echo "abort: $*" >&2; exit 1; }\n'
+    printf 'TMPDIR=%s\n' "$tmp/up-tmp"
+    sed -n '/^if \[ -x \/data\/adb\/ssh\/usr\/libexec\/ssh-core\/sshd \]; then/,/^fi$/p' "$root/module_data/customize.sh" |
+        sed "s|/data/adb/ssh/usr/libexec/ssh-core/sshd|$tmp/fake-sshd|g"
+    printf 'printf "new-binary\\n" > "%s"\n' "$tmp/fake-sshd"
+} > "$upgrade_gate"
+if TEST_UPGRADE_STOP_RC=1 sh "$upgrade_gate" >/dev/null 2>&1; then
+    echo 'upgrade stop gate did not abort when bundled stop failed' >&2
+    exit 1
+fi
+grep -Fq 'old-binary' "$tmp/fake-sshd" || {
+    echo 'upgrade overwrote installed sshd binary after stop failed' >&2
+    exit 1
+}
+TEST_UPGRADE_STOP_RC=0 sh "$upgrade_gate"
+grep -Fq 'new-binary' "$tmp/fake-sshd" || {
+    echo 'upgrade did not proceed after stop succeeded' >&2
+    exit 1
+}
+[ "$(cat "$tmp/upgrade-stopped")" = 'service stop' ] || {
+    echo 'upgrade stop gate did not invoke bundled controller service stop' >&2
+    exit 1
+}
 
 printf 'uninstall link tests passed\n'

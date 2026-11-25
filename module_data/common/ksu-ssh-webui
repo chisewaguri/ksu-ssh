@@ -1,0 +1,1186 @@
+#!/system/bin/sh
+set -eu
+
+DATA_DIR=${SSH_DATA_DIR:-/data/ssh}
+CORE_DIR=${SSH_CORE_DIR:-/data/adb/ssh/usr/libexec/ssh-core}
+MODULE_DIR=${SSH_MODULE_DIR:-/data/adb/modules/ksu-ssh}
+SSHD_BIN=${SSH_SSHD_BIN:-$CORE_DIR/sshd}
+KEYGEN_BIN=${SSH_KEYGEN_BIN:-$CORE_DIR/ssh-keygen}
+OPENSSL_BIN=${SSH_OPENSSL_BIN:-$CORE_DIR/openssl}
+PRIVATE_DEVPTS=${SSH_PRIVATE_DEVPTS:-$CORE_DIR/sshd-private-devpts}
+INIT_SCRIPT=${SSH_INIT_SCRIPT:-$MODULE_DIR/opensshd.init}
+ROOT_UID=${SSH_ROOT_UID:-0}
+ROOT_GID=${SSH_ROOT_GID:-0}
+SHELL_UID=${SSH_SHELL_UID:-2000}
+SHELL_GID=${SSH_SHELL_GID:-2000}
+CONFIG=$DATA_DIR/sshd_config
+CONFIG_LOCK=$CONFIG.lock
+ACTIVE_PID_RECORD=$DATA_DIR/.active-pidfile
+PID_FILE=${SSH_PID_FILE:-}
+IP_BIN=${SSH_IP_BIN:-ip}
+IFCONFIG_BIN=${SSH_IFCONFIG_BIN:-ifconfig}
+SU_BIN=${SSH_SU_BIN:-su}
+PROC_DIR=${SSH_PROC_DIR:-/proc}
+CR=$(printf '\r')
+
+export LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-/data/adb/ssh/usr/lib}
+umask 077
+
+fail() {
+	printf '%s\n' "$*" >&2
+	exit 1
+}
+
+to_lower() {
+	printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+require_user() {
+	case "$1" in
+		root|shell) ;;
+		*) fail "invalid SSH user" ;;
+	esac
+}
+
+key_file() {
+	require_user "$1"
+	printf '%s/%s/.ssh/authorized_keys\n' "$DATA_DIR" "$1"
+}
+
+fix_key_permissions() {
+	perm_file=$1
+	perm_user=$2
+	if [ "$perm_user" = root ]; then
+		chmod 600 "$perm_file"
+		chown "$ROOT_UID:$ROOT_GID" "$perm_file"
+	else
+		chmod 640 "$perm_file"
+		chown "$ROOT_UID:$SHELL_GID" "$perm_file"
+	fi
+}
+
+fix_dir_permissions() {
+	perm_dir=$1
+	perm_user=$2
+	if [ "$perm_user" = root ]; then
+		chmod 700 "$perm_dir"
+		chown "$ROOT_UID:$ROOT_GID" "$perm_dir"
+	else
+		chmod 750 "$perm_dir"
+		chown "$ROOT_UID:$SHELL_GID" "$perm_dir"
+	fi
+}
+
+find_flock() {
+	if command -v flock >/dev/null 2>&1; then
+		flock_cmd=flock
+	elif [ -x /data/adb/ksu/bin/busybox ]; then
+		flock_cmd="/data/adb/ksu/bin/busybox flock"
+	elif [ -x /data/adb/ap/bin/busybox ]; then
+		flock_cmd="/data/adb/ap/bin/busybox flock"
+	else
+		fail "flock is required"
+	fi
+}
+
+# Use kernel flock(2) on fd 9 so all writers serialize on one inode and the
+# kernel releases the lock automatically on SIGKILL, OOM, or reboot.
+acquire_lock() {
+	lock_path=$1
+	lock_busy_msg=$2
+	find_flock
+	[ ! -L "$lock_path" ] || fail "unsafe lock path"
+	exec 9>"$lock_path"
+	lock_held=0
+	attempts=0
+	# Android's mksh opens exec'd descriptors close-on-exec, so flock gets a
+	# dup through a command redirect. Both share fd 9's lock.
+	until $flock_cmd -xn 8 8>&9 2>/dev/null; do
+		attempts=$((attempts + 1))
+		[ "$attempts" -lt 50 ] || fail "$lock_busy_msg"
+		sleep 0.1
+	done
+	lock_held=1
+}
+
+release_lock() {
+	if [ "${lock_held:-0}" -eq 1 ]; then
+		exec 9>&- 2>/dev/null || true
+		lock_held=0
+	fi
+}
+
+cleanup_work_dir() {
+	[ -z "${work_dir:-}" ] || rm -rf "$work_dir"
+	release_lock
+}
+
+init_work_dir() {
+	work_dir=$DATA_DIR/.webui-tmp.$$
+	rm -rf "$work_dir"
+	mkdir -m 700 "$work_dir"
+	trap 'cleanup_work_dir' EXIT
+	trap 'exit 1' HUP INT TERM
+}
+
+lock_keys() {
+	acquire_lock "$DATA_DIR/.keys-$1.lock" "SSH keys are busy"
+}
+
+# Reject symlinks anywhere under the user's .ssh path before root reads or writes.
+assert_safe_key_path() {
+	safe_user=$1
+	safe_create=${2:-0}
+	safe_base=$(readlink -f "$DATA_DIR")
+	safe_user_dir=$DATA_DIR/$safe_user
+	safe_ssh_dir=$safe_user_dir/.ssh
+	safe_file=$safe_ssh_dir/authorized_keys
+
+	[ ! -L "$safe_user_dir" ] || fail "unsafe SSH user directory"
+	if [ ! -e "$safe_user_dir" ]; then
+		[ "$safe_create" -eq 1 ] || return 1
+		mkdir "$safe_user_dir"
+		fix_dir_permissions "$safe_user_dir" "$safe_user"
+	fi
+	[ -d "$safe_user_dir" ] && [ ! -L "$safe_user_dir" ] || fail "unsafe SSH user directory"
+
+	[ ! -L "$safe_ssh_dir" ] || fail "unsafe SSH key directory"
+	if [ ! -e "$safe_ssh_dir" ]; then
+		[ "$safe_create" -eq 1 ] || return 1
+		mkdir "$safe_ssh_dir"
+		fix_dir_permissions "$safe_ssh_dir" "$safe_user"
+	fi
+	[ -d "$safe_ssh_dir" ] && [ ! -L "$safe_ssh_dir" ] || fail "unsafe SSH key directory"
+	[ "$(readlink -f "$safe_ssh_dir")" = "$safe_base/$safe_user/.ssh" ] ||
+		fail "unsafe SSH key directory"
+
+	[ ! -L "$safe_file" ] || fail "unsafe authorized_keys path"
+	if [ -e "$safe_file" ]; then
+		[ -f "$safe_file" ] || fail "unsafe authorized_keys path"
+	fi
+	return 0
+}
+
+decode_to() {
+	[ -n "${1:-}" ] || fail "missing encoded payload"
+	printf '%s' "$1" | "$OPENSSL_BIN" enc -d -base64 -A > "$2" ||
+		fail "invalid encoded payload"
+}
+
+encode_file() {
+	"$OPENSSL_BIN" enc -base64 -A -in "$1"
+}
+
+key_fingerprint() {
+	fp_info=$("$KEYGEN_BIN" -lf "$1" 2>/dev/null) || return 1
+	set -f
+	# shellcheck disable=SC2086
+	set -- $fp_info
+	set +f
+	[ -n "${2:-}" ] || return 1
+	printf '%s' "$2"
+}
+
+validate_key_file() {
+	validation_file=$1
+	[ -s "$validation_file" ] || fail "public key is empty"
+	line_count=0
+	first_line=
+	while IFS= read -r line || [ -n "$line" ]; do
+		line_count=$((line_count + 1))
+		[ "$line_count" -eq 1 ] || fail "enter exactly one public key"
+		first_line=${line%"$CR"}
+	done < "$validation_file"
+	[ "$line_count" -eq 1 ] || fail "enter exactly one public key"
+	[ -n "$(printf '%s' "$first_line" | tr -d ' \t')" ] ||
+		fail "enter exactly one public key"
+	printf '%s' "$first_line" > "$validation_file"
+	"$KEYGEN_BIN" -lf "$validation_file" >/dev/null 2>&1 || fail "invalid public key"
+}
+
+parse_config_line() {
+	pcl_line=${1%"$CR"}
+	pcl_trimmed=${pcl_line#"${pcl_line%%[! 	]*}"}
+	case "$pcl_trimmed" in
+		''|'#'*) return 1 ;;
+	esac
+	pcl_key=${pcl_trimmed%%[ 	=]*}
+	pcl_rest=${pcl_trimmed#"$pcl_key"}
+	pcl_rest=${pcl_rest#"${pcl_rest%%[! 	]*}"}
+	case "$pcl_rest" in
+		=*)
+			pcl_rest=${pcl_rest#=}
+			pcl_rest=${pcl_rest#"${pcl_rest%%[! 	]*}"}
+			;;
+	esac
+	case "$pcl_rest" in
+		\"*)
+			pcl_rest=${pcl_rest#\"}
+			pcl_val=${pcl_rest%%\"*}
+			;;
+		*)
+			pcl_val=${pcl_rest%%[ 	]*}
+			;;
+	esac
+	cfg_key=$(to_lower "$pcl_key")
+	cfg_val=$pcl_val
+	return 0
+}
+
+config_value_in_file() {
+	cv_file=$1
+	cv_wanted=$(to_lower "$2")
+	cv_fallback=$3
+	[ -r "$cv_file" ] || { printf '%s\n' "$cv_fallback"; return; }
+	while IFS= read -r cv_line || [ -n "$cv_line" ]; do
+		parse_config_line "$cv_line" || continue
+		[ "$cfg_key" != match ] || break
+		if [ "$cfg_key" = "$cv_wanted" ]; then
+			printf '%s\n' "$cfg_val"
+			return
+		fi
+	done < "$cv_file"
+	printf '%s\n' "$cv_fallback"
+}
+
+# Prefer sshd -T so Include files and OpenSSH defaults match what sshd enforces.
+config_value() {
+	cv_name=$1
+	cv_fallback=$2
+	cv_wanted=$(to_lower "$cv_name")
+	cv_dump=$("$SSHD_BIN" -T -f "$CONFIG" 2>/dev/null || true)
+	if [ -n "$cv_dump" ]; then
+		cv_found=
+		while IFS= read -r cv_line || [ -n "$cv_line" ]; do
+			cv_line=${cv_line%"$CR"}
+			cv_k=${cv_line%% *}
+			if [ "$(to_lower "$cv_k")" = "$cv_wanted" ]; then
+				cv_found=${cv_line#"$cv_k "}
+				break
+			fi
+		done <<EOF
+$cv_dump
+EOF
+		if [ -n "$cv_found" ]; then
+			printf '%s\n' "$cv_found"
+			return
+		fi
+	fi
+	config_value_in_file "$CONFIG" "$cv_name" "$cv_fallback"
+}
+
+# Return 0 if a config file (or any top-level Include target) sets an explicit
+# port in ListenAddress, which overrides Port in OpenSSH.
+listen_addr_has_port() {
+	lahp_val=${1%%[ 	]*}
+	case "$lahp_val" in
+		\[*\]:[0-9]*)
+			lahp_port=${lahp_val##*:}
+			case "$lahp_port" in
+				''|*[!0-9]*) return 1 ;;
+				*) return 0 ;;
+			esac
+			;;
+		*:*:*)
+			# Bare IPv6 address without brackets has no port suffix.
+			return 1
+			;;
+		*:[0-9]*)
+			lahp_port=${lahp_val##*:}
+			case "$lahp_port" in
+				''|*[!0-9]*) return 1 ;;
+				*) return 0 ;;
+			esac
+			;;
+	esac
+	return 1
+}
+
+file_has_explicit_listen_port() {
+	fhelp_file=$1
+	fhelp_depth=${2:-0}
+	[ "$fhelp_depth" -lt 4 ] && [ -r "$fhelp_file" ] || return 1
+	while IFS= read -r fhelp_line || [ -n "$fhelp_line" ]; do
+		parse_config_line "$fhelp_line" || continue
+		[ "$cfg_key" != match ] || break
+		if [ "$cfg_key" = listenaddress ]; then
+			listen_addr_has_port "$cfg_val" && return 0
+		elif [ "$cfg_key" = include ]; then
+			fhelp_pat=$cfg_val
+			case "$fhelp_pat" in
+				/*) ;;
+				*) fhelp_pat=$DATA_DIR/$fhelp_pat ;;
+			esac
+			for fhelp_inc in $fhelp_pat; do
+				[ -f "$fhelp_inc" ] || continue
+				file_has_explicit_listen_port "$fhelp_inc" "$((fhelp_depth + 1))" && return 0
+			done
+		fi
+	done < "$fhelp_file"
+	return 1
+}
+
+# Prefer the first explicit ListenAddress port when present, otherwise Port.
+effective_listen_port() {
+	lp_addr=$(config_value ListenAddress "")
+	if [ -n "$lp_addr" ] && listen_addr_has_port "$lp_addr"; then
+		lp_hostport=${lp_addr%%[ 	]*}
+		printf '%s\n' "${lp_hostport##*:}"
+		return
+	fi
+	config_value Port 22
+}
+
+fix_config_permissions() {
+	chmod 600 "$1"
+	chown "$ROOT_UID:$ROOT_GID" "$1"
+}
+
+ensure_host_key() {
+	has_host_key=0
+	for hk in "$DATA_DIR"/ssh_host_*_key; do
+		if [ -f "$hk" ]; then
+			has_host_key=1
+			break
+		fi
+	done
+	if [ "$has_host_key" -eq 0 ] && [ -x "$KEYGEN_BIN" ]; then
+		"$KEYGEN_BIN" -q -t ed25519 -N '' -f "$DATA_DIR/ssh_host_ed25519_key" >/dev/null 2>&1 || true
+		if [ -f "$DATA_DIR/ssh_host_ed25519_key" ]; then
+			fix_config_permissions "$DATA_DIR/ssh_host_ed25519_key"
+		fi
+	fi
+}
+
+validate_config() {
+	ensure_host_key
+	"$SSHD_BIN" -t -f "$1"
+}
+
+cleanup_config_write() {
+	[ -z "${candidate:-}" ] || rm -f "$candidate"
+	[ -z "${expected_base:-}" ] || rm -f "$expected_base"
+	[ -z "${backup:-}" ] || rm -f "$backup"
+	[ -z "${restore_tmp:-}" ] || rm -f "$restore_tmp"
+	release_lock
+}
+
+lock_config() {
+	trap 'cleanup_config_write' EXIT
+	trap 'exit 1' HUP INT TERM
+	acquire_lock "$CONFIG_LOCK" "SSH configuration is busy"
+}
+
+unlock_config() {
+	cleanup_config_write
+	trap - EXIT HUP INT TERM
+}
+
+reload_sshd() {
+	rel_old_pid=$1
+	rel_old_listeners=$2
+	kill -HUP "$rel_old_pid" 2>/dev/null || return 1
+	rel_attempts=0
+	while [ "$rel_attempts" -lt 20 ]; do
+		sleep 0.1
+		service_running || return 1
+		[ -d "$PROC_DIR/$running_pid/fd" ] || return 0
+		if bound_listen_endpoint "$running_pid" "$(local_address)" &&
+			[ -n "$bound_listeners" ] && [ "$bound_listeners" != "$rel_old_listeners" ]; then
+			return 0
+		fi
+		rel_attempts=$((rel_attempts + 1))
+	done
+	return 1
+}
+
+install_config() {
+	candidate=$1
+	validate_config "$candidate" || fail "invalid sshd_config"
+	was_running=0
+	old_pid=
+	old_listeners=
+	if service_running; then
+		was_running=1
+		old_pid=$running_pid
+		if bound_listen_endpoint "$old_pid" ""; then
+			old_listeners=$bound_listeners
+		fi
+	fi
+	backup=$CONFIG.bak.tmp.$$
+	cp "$CONFIG" "$backup"
+	fix_config_permissions "$backup"
+	mv -f "$backup" "$CONFIG.bak"
+	backup=
+	fix_config_permissions "$candidate"
+	mv -f "$candidate" "$CONFIG"
+	candidate=
+	if [ "$was_running" -eq 1 ]; then
+		if reload_sshd "$old_pid" "$old_listeners"; then
+			active_pf=${PID_FILE:-$(config_value PidFile "$DATA_DIR/sshd.pid")}
+			printf '%s\n' "$active_pf" > "$ACTIVE_PID_RECORD"
+		else
+			restore_tmp=$CONFIG.restore.$$
+			cp "$CONFIG.bak" "$restore_tmp"
+			fix_config_permissions "$restore_tmp"
+			mv -f "$restore_tmp" "$CONFIG"
+			restore_tmp=
+			if ! service_running || ( [ -d "$PROC_DIR/$running_pid/fd" ] && ! bound_listen_endpoint "$running_pid" "$(local_address)" ); then
+				stop_sshd 2>/dev/null || true
+				( start_sshd 9>&- ) >/dev/null 2>&1 ||
+					fail "SSH failed to reload and could not restart. Restored the previous config."
+			fi
+			fail "Could not apply the new config. Restored the previous config."
+		fi
+	fi
+}
+
+# Insert before the first Include or Match so WebUI settings beat included files
+# under OpenSSH's first-value-wins rule.
+set_directive() {
+	name=$1
+	value=$2
+	target_key=$(to_lower "$name")
+	lock_config
+	candidate=$CONFIG.tmp.$$
+	: > "$candidate"
+	done_flag=0
+	in_match=0
+	while IFS= read -r line || [ -n "$line" ]; do
+		clean_line=${line%"$CR"}
+		if parse_config_line "$clean_line"; then
+			if [ "$cfg_key" = match ]; then
+				if [ "$done_flag" -eq 0 ]; then
+					printf '%s %s\n' "$name" "$value" >> "$candidate"
+					done_flag=1
+				fi
+				in_match=1
+			elif [ "$in_match" -eq 0 ] && [ "$cfg_key" = include ]; then
+				if [ "$done_flag" -eq 0 ]; then
+					printf '%s %s\n' "$name" "$value" >> "$candidate"
+					done_flag=1
+				fi
+			elif [ "$in_match" -eq 0 ] && [ "$cfg_key" = "$target_key" ]; then
+				if [ "$done_flag" -eq 0 ]; then
+					printf '%s %s\n' "$name" "$value" >> "$candidate"
+					done_flag=1
+				fi
+				continue
+			fi
+		fi
+		printf '%s\n' "$clean_line" >> "$candidate"
+	done < "$CONFIG"
+	if [ "$done_flag" -eq 0 ]; then
+		printf '%s %s\n' "$name" "$value" >> "$candidate"
+	fi
+	install_config "$candidate"
+	unlock_config
+}
+
+keys_list() {
+	list_user=$1
+	assert_safe_key_path "$list_user" 0 || exit 0
+	file=$(key_file "$list_user")
+	[ -f "$file" ] && [ ! -L "$file" ] || exit 0
+	init_work_dir
+	candidate=$work_dir/key
+	while IFS= read -r line || [ -n "$line" ]; do
+		clean_line=${line%"$CR"}
+		[ -n "$clean_line" ] || continue
+		printf '%s\n' "$clean_line" > "$candidate"
+		info=$($KEYGEN_BIN -lf "$candidate" 2>/dev/null || true)
+		rm -f "$candidate"
+		[ -n "$info" ] || continue
+		encoded=$(printf '%s' "$clean_line" | "$OPENSSL_BIN" enc -base64 -A)
+		encoded_info=$(printf '%s' "$info" | "$OPENSSL_BIN" enc -base64 -A)
+		printf 'key\t%s\t%s\n' "$encoded" "$encoded_info"
+	done < "$file"
+}
+
+keys_add() {
+	add_user=$1
+	init_work_dir
+	lock_keys "$add_user"
+	assert_safe_key_path "$add_user" 1
+	add_file=$(key_file "$add_user")
+	add_candidate=$work_dir/add
+	decode_to "$2" "$add_candidate"
+	validate_key_file "$add_candidate"
+	add_fp=$(key_fingerprint "$add_candidate") || fail "invalid public key"
+	add_output=$work_dir/authorized_keys
+	check_file=$work_dir/existing_key
+	: > "$add_output"
+	if [ -f "$add_file" ] && [ ! -L "$add_file" ]; then
+		while IFS= read -r line || [ -n "$line" ]; do
+			clean_line=${line%"$CR"}
+			if [ -n "$clean_line" ]; then
+				printf '%s\n' "$clean_line" > "$check_file"
+				existing_fp=$(key_fingerprint "$check_file" || true)
+				rm -f "$check_file"
+				if [ -n "$existing_fp" ] && [ "$existing_fp" = "$add_fp" ]; then
+					fail "public key already exists"
+				fi
+			fi
+			printf '%s\n' "$clean_line" >> "$add_output"
+		done < "$add_file"
+	fi
+	cat "$add_candidate" >> "$add_output"
+	printf '\n' >> "$add_output"
+	fix_key_permissions "$add_output" "$add_user"
+	assert_safe_key_path "$add_user" 1
+	mv -f "$add_output" "$add_file"
+}
+
+keys_delete() {
+	delete_user=$1
+	init_work_dir
+	lock_keys "$delete_user"
+	assert_safe_key_path "$delete_user" 0 || fail "authorized_keys does not exist"
+	delete_file=$(key_file "$delete_user")
+	[ -f "$delete_file" ] && [ ! -L "$delete_file" ] || fail "authorized_keys does not exist"
+	delete_candidate=$work_dir/delete
+	decode_to "$2" "$delete_candidate"
+	validate_key_file "$delete_candidate"
+	delete_key=$(cat "$delete_candidate")
+	delete_output=$work_dir/authorized_keys
+	: > "$delete_output"
+	deleted=0
+	while IFS= read -r line || [ -n "$line" ]; do
+		clean_line=${line%"$CR"}
+		if [ "$clean_line" = "$delete_key" ]; then
+			deleted=1
+			continue
+		fi
+		printf '%s\n' "$clean_line" >> "$delete_output"
+	done < "$delete_file"
+	[ "$deleted" -eq 1 ] || fail "public key was not found"
+	fix_key_permissions "$delete_output" "$delete_user"
+	assert_safe_key_path "$delete_user" 0
+	mv -f "$delete_output" "$delete_file"
+}
+
+settings_get() {
+	[ -e "$DATA_DIR/no-autostart" ] && autostart=0 || autostart=1
+	password=$(to_lower "$(config_value PasswordAuthentication yes)")
+	root_login=$(to_lower "$(config_value PermitRootLogin prohibit-password)")
+	case "$password" in yes) password=1 ;; *) password=0 ;; esac
+	case "$root_login" in
+		no) root_login=disabled ;;
+		yes) root_login=password ;;
+		*) root_login=keys ;;
+	esac
+	printf 'autostart\t%s\n' "$autostart"
+	printf 'port\t%s\n' "$(effective_listen_port)"
+	printf 'password-auth\t%s\n' "$password"
+	printf 'root-login\t%s\n' "$root_login"
+}
+
+settings_set() {
+	name=${1:-}
+	value=${2:-}
+	case "$name" in
+		autostart)
+			case "$value" in
+				1) rm -f "$DATA_DIR/no-autostart" ;;
+				0) touch "$DATA_DIR/no-autostart" ;;
+				*) fail "autostart must be 0 or 1" ;;
+			esac
+			;;
+		port)
+			case "$value" in *[!0-9]*|'') fail "port must be a number" ;; esac
+			[ "$value" -ge 1 ] && [ "$value" -le 65535 ] ||
+				fail "port must be between 1 and 65535"
+			if file_has_explicit_listen_port "$CONFIG"; then
+				fail "Port is set by ListenAddress in sshd_config. Edit it in Advanced."
+			fi
+			set_directive Port "$value"
+			;;
+		password-auth)
+			case "$value" in 1) value=yes ;; 0) value=no ;; *) fail "invalid value" ;; esac
+			set_directive PasswordAuthentication "$value"
+			;;
+		root-login)
+			case "$value" in
+				disabled) value=no ;;
+				keys) value=prohibit-password ;;
+				password) value=yes ;;
+				*) fail "invalid root login mode" ;;
+			esac
+			set_directive PermitRootLogin "$value"
+			;;
+		*) fail "unknown setting" ;;
+	esac
+}
+
+# The WebUI shell stays in the manager app's cgroup, which Android kills when
+# the app closes. KernelSU and APatch su leave the app cgroups before running
+# the command, so sshd started through su outlives the manager.
+start_sshd() {
+	active_pf=${PID_FILE:-$(config_value PidFile "$DATA_DIR/sshd.pid")}
+	printf '%s\n' "$active_pf" > "$ACTIVE_PID_RECORD"
+	if command -v "$SU_BIN" >/dev/null 2>&1; then
+		"$SU_BIN" -c "exec '$PRIVATE_DEVPTS' '$INIT_SCRIPT' start" 9>&-
+	else
+		"$PRIVATE_DEVPTS" "$INIT_SCRIPT" start 9>&-
+	fi
+	start_attempts=0
+	start_ready=0
+	while [ "$start_attempts" -lt 20 ]; do
+		if service_running; then
+			if [ ! -d "$PROC_DIR/$running_pid/fd" ] || bound_listen_endpoint "$running_pid" "$(local_address)"; then
+				start_ready=1
+				break
+			fi
+		fi
+		start_attempts=$((start_attempts + 1))
+		sleep 0.1
+	done
+	[ "$start_ready" -eq 1 ] || fail "sshd failed to start"
+}
+
+ipv4_to_proc_hex() {
+	old_ifs=$IFS
+	IFS=.
+	set -f
+	# shellcheck disable=SC2086
+	set -- $1
+	set +f
+	IFS=$old_ifs
+	[ "$#" -eq 4 ] || return 1
+	for oct in "$1" "$2" "$3" "$4"; do
+		case "$oct" in
+			''|*[!0-9]*) return 1 ;;
+		esac
+		[ "$oct" -le 255 ] || return 1
+	done
+	printf '%02X%02X%02X%02X' "$4" "$3" "$2" "$1"
+}
+
+proc_hex_to_ipv4() {
+	ph_hex=$1
+	case "$ph_hex" in
+		????????) ;;
+		*) return 1 ;;
+	esac
+	ph_b4=${ph_hex%??????}
+	ph_rest=${ph_hex#??}
+	ph_b3=${ph_rest%????}
+	ph_rest=${ph_rest#??}
+	ph_b2=${ph_rest%??}
+	ph_b1=${ph_rest#??}
+	printf '%d.%d.%d.%d' "$((0x$ph_b1))" "$((0x$ph_b2))" "$((0x$ph_b3))" "$((0x$ph_b4))"
+}
+
+proc_hex_to_ipv6() {
+	p6_hex=$1
+	[ "${#p6_hex}" -eq 32 ] || return 1
+	if [ "$p6_hex" = 00000000000000000000000001000000 ]; then
+		printf '::1'
+		return 0
+	fi
+	p6_out=
+	p6_rem=$p6_hex
+	while [ -n "$p6_rem" ]; do
+		p6_w=${p6_rem%"${p6_rem#????????}"}
+		p6_rem=${p6_rem#????????}
+		p6_b4=${p6_w%??????}; p6_t=${p6_w#??}
+		p6_b3=${p6_t%????}; p6_t=${p6_t#??}
+		p6_b2=${p6_t%??}; p6_b1=${p6_t#??}
+		p6_g1=$(printf '%x' "$((0x${p6_b1}${p6_b2}))")
+		p6_g2=$(printf '%x' "$((0x${p6_b3}${p6_b4}))")
+		if [ -z "$p6_out" ]; then
+			p6_out="${p6_g1}:${p6_g2}"
+		else
+			p6_out="${p6_out}:${p6_g1}:${p6_g2}"
+		fi
+	done
+	printf '%s' "$p6_out"
+}
+
+local_ipv6_address() {
+	v6_addr=$("$IP_BIN" -6 route get 2001:4860:4860::8888 2>/dev/null || true)
+	if [ -n "$v6_addr" ]; then
+		set -f
+		# shellcheck disable=SC2086
+		set -- $v6_addr
+		set +f
+		while [ "$#" -ge 2 ]; do
+			if [ "$1" = src ]; then
+				case "$2" in
+					::1|fe80:*|FE80:*) ;;
+					*:*) printf '%s' "$2"; return ;;
+				esac
+			fi
+			shift
+		done
+	fi
+	v6_out=$("$IP_BIN" -6 addr show scope global 2>/dev/null || true)
+	if [ -n "$v6_out" ]; then
+		set -f
+		# shellcheck disable=SC2086
+		set -- $v6_out
+		set +f
+		while [ "$#" -ge 2 ]; do
+			if [ "$1" = inet6 ]; then
+				v6_cand=${2%%/*}
+				case "$v6_cand" in
+					::1|fe80:*|FE80:*) ;;
+					*:*) printf '%s' "$v6_cand"; return ;;
+				esac
+			fi
+			shift
+		done
+	fi
+}
+
+# Match the live TCP_LISTEN socket owned by a running sshd PID against the
+# preferred local address so state never pairs one address with another
+# listener's port or an IPv4 address with an IPv6-only socket.
+# Sets bound_addr, bound_port, and bound_listeners on success.
+bound_listen_endpoint() {
+	blp_pid=$1
+	blp_pref_addr=${2:-}
+	bound_addr=
+	bound_port=
+	bound_listeners=
+	[ -d "$PROC_DIR/$blp_pid/fd" ] || return 1
+	blp_inodes=" "
+	for blp_fd in "$PROC_DIR/$blp_pid/fd"/*; do
+		[ -L "$blp_fd" ] || [ -e "$blp_fd" ] || continue
+		blp_link=$(readlink "$blp_fd" 2>/dev/null || true)
+		case "$blp_link" in
+			'socket:['*']')
+				blp_ino=${blp_link#'socket:['}
+				blp_ino=${blp_ino%']'}
+				blp_inodes="${blp_inodes}${blp_ino} "
+				;;
+		esac
+	done
+	[ "$blp_inodes" != " " ] || return 1
+	blp_want_hex=
+	[ -z "$blp_pref_addr" ] || blp_want_hex=$(ipv4_to_proc_hex "$blp_pref_addr" 2>/dev/null || true)
+	blp_exact_port=
+	blp_v4_wild_port=
+	blp_other_addr=
+	blp_other_port=
+	blp_lo_addr=
+	blp_lo_port=
+	blp_v6_wild_port=
+	blp_v6_other_addr=
+	blp_v6_other_port=
+	blp_v6_lo_port=
+	for blp_kind in tcp tcp6; do
+		blp_net=$PROC_DIR/$blp_pid/net/$blp_kind
+		[ -r "$blp_net" ] || continue
+		blp_header=1
+		while IFS= read -r blp_line || [ -n "$blp_line" ]; do
+			if [ "$blp_header" -eq 1 ]; then
+				blp_header=0
+				continue
+			fi
+			set -f
+			# shellcheck disable=SC2086
+			set -- $blp_line
+			set +f
+			[ "$#" -ge 10 ] || continue
+			[ "$4" = 0A ] || continue
+			case "$blp_inodes" in
+				*" ${10} "*)
+					bound_listeners="${bound_listeners}${blp_kind}:${10}:${2} "
+					blp_ip_hex=$(printf '%s' "${2%%:*}" | tr '[:lower:]' '[:upper:]')
+					blp_hex=${2##*:}
+					case "$blp_hex" in
+						''|*[!0-9A-Fa-f]*) continue ;;
+					esac
+					blp_p=$((0x$blp_hex))
+					if [ "$blp_kind" = tcp ]; then
+						if [ -n "$blp_want_hex" ] && [ "$blp_ip_hex" = "$blp_want_hex" ]; then
+							[ -n "$blp_exact_port" ] || blp_exact_port=$blp_p
+						elif [ "$blp_ip_hex" = 00000000 ]; then
+							[ -n "$blp_v4_wild_port" ] || blp_v4_wild_port=$blp_p
+						else
+							blp_ip=$(proc_hex_to_ipv4 "$blp_ip_hex" 2>/dev/null || true)
+							case "$blp_ip" in
+								127.*)
+									[ -n "$blp_lo_port" ] || { blp_lo_addr=$blp_ip; blp_lo_port=$blp_p; }
+									;;
+								*.*.*.*)
+									[ -n "$blp_other_port" ] || { blp_other_addr=$blp_ip; blp_other_port=$blp_p; }
+									;;
+							esac
+						fi
+					else
+						if [ -n "$blp_want_hex" ] && [ "$blp_ip_hex" = "0000000000000000FFFF0000$blp_want_hex" ]; then
+							[ -n "$blp_exact_port" ] || blp_exact_port=$blp_p
+						elif [ "$blp_ip_hex" = 00000000000000000000000000000000 ]; then
+							[ -n "$blp_v6_wild_port" ] || blp_v6_wild_port=$blp_p
+						elif [ "$blp_ip_hex" = 00000000000000000000000001000000 ]; then
+							[ -n "$blp_v6_lo_port" ] || blp_v6_lo_port=$blp_p
+						else
+							case "$blp_ip_hex" in
+								0000000000000000FFFF0000????????)
+									blp_ip=$(proc_hex_to_ipv4 "${blp_ip_hex#0000000000000000FFFF0000}" 2>/dev/null || true)
+									case "$blp_ip" in
+										127.*) [ -n "$blp_lo_port" ] || { blp_lo_addr=$blp_ip; blp_lo_port=$blp_p; } ;;
+										*.*.*.*) [ -n "$blp_other_port" ] || { blp_other_addr=$blp_ip; blp_other_port=$blp_p; } ;;
+									esac
+									;;
+								*)
+									if [ -z "$blp_v6_other_port" ]; then
+										blp_v6_ip=$(proc_hex_to_ipv6 "$blp_ip_hex" 2>/dev/null || true)
+										[ -z "$blp_v6_ip" ] || { blp_v6_other_addr=$blp_v6_ip; blp_v6_other_port=$blp_p; }
+									fi
+									;;
+							esac
+						fi
+					fi
+					;;
+			esac
+		done < "$blp_net"
+	done
+	if [ -n "$blp_exact_port" ]; then
+		bound_addr=$blp_pref_addr
+		bound_port=$blp_exact_port
+		return 0
+	elif [ -n "$blp_v4_wild_port" ]; then
+		bound_addr=$blp_pref_addr
+		bound_port=$blp_v4_wild_port
+		return 0
+	elif [ -n "$blp_other_port" ]; then
+		bound_addr=$blp_other_addr
+		bound_port=$blp_other_port
+		return 0
+	elif [ -n "$blp_lo_port" ]; then
+		bound_addr=$blp_lo_addr
+		bound_port=$blp_lo_port
+		return 0
+	elif [ -n "$blp_v6_other_port" ]; then
+		bound_addr=$blp_v6_other_addr
+		bound_port=$blp_v6_other_port
+		return 0
+	elif [ -n "$blp_v6_wild_port" ]; then
+		bound_addr=$(local_ipv6_address)
+		[ -n "$bound_addr" ] || bound_addr=::1
+		bound_port=$blp_v6_wild_port
+		return 0
+	elif [ -n "$blp_v6_lo_port" ]; then
+		bound_addr=::1
+		bound_port=$blp_v6_lo_port
+		return 0
+	fi
+	return 1
+}
+
+is_sshd_pid() {
+	check_pid=$1
+	case "$check_pid" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	[ "$check_pid" -gt 1 ] 2>/dev/null || return 1
+	kill -0 "$check_pid" 2>/dev/null || return 1
+	expected_exe=$(readlink -f "$SSHD_BIN" 2>/dev/null || true)
+	[ -n "$expected_exe" ] || return 1
+	actual_exe=$(readlink "$PROC_DIR/$check_pid/exe" 2>/dev/null || true)
+	[ -n "$actual_exe" ] || return 1
+	[ "$actual_exe" = "$expected_exe" ] || [ "$actual_exe" = "$expected_exe (deleted)" ] || return 1
+	# Reject non-listening config-test or dump invocations (sshd -t / -T / -G).
+	if [ -r "$PROC_DIR/$check_pid/cmdline" ]; then
+		blp_args=$(tr '\0' '\n' < "$PROC_DIR/$check_pid/cmdline" 2>/dev/null || true)
+		blp_first=1
+		blp_skip=0
+		while IFS= read -r blp_arg; do
+			if [ "$blp_first" -eq 1 ]; then
+				blp_first=0
+				continue
+			fi
+			if [ "$blp_skip" -eq 1 ]; then
+				blp_skip=0
+				continue
+			fi
+			case "$blp_arg" in
+				--) break ;;
+				-?*)
+					blp_cluster=${blp_arg#-}
+					while [ -n "$blp_cluster" ]; do
+						blp_ch=${blp_cluster%"${blp_cluster#?}"}
+						blp_cluster=${blp_cluster#?}
+						case "$blp_ch" in
+							t|T|G) return 1 ;;
+							o|f|h|p|E|C|u|g)
+								[ -n "$blp_cluster" ] || blp_skip=1
+								break
+								;;
+						esac
+					done
+					;;
+			esac
+		done <<EOF
+$blp_args
+EOF
+	fi
+	return 0
+}
+
+check_pid_file() {
+	cand_pf=$1
+	[ -n "$cand_pf" ] && [ -r "$cand_pf" ] || return 1
+	cand_pid=$(cat "$cand_pf" 2>/dev/null) || return 1
+	cand_pid=${cand_pid%"$CR"}
+	is_sshd_pid "$cand_pid" || return 1
+	running_pid=$cand_pid
+	running_pid_file=$cand_pf
+	return 0
+}
+
+proc_ppid() {
+	[ -r "$PROC_DIR/$1/status" ] || return 1
+	while IFS= read -r st_line || [ -n "$st_line" ]; do
+		case "$st_line" in
+			PPid:*)
+				ppid_val=${st_line#PPid:}
+				ppid_val=${ppid_val#"${ppid_val%%[! 	]*}"}
+				printf '%s' "${ppid_val%%[ 	]*}"
+				return 0
+				;;
+		esac
+	done < "$PROC_DIR/$1/status"
+	return 1
+}
+
+# Check explicit, current, active, default, and backup PidFiles, then fall back
+# to scanning /proc so changing PidFile mid-run cannot hide the live listener.
+service_running() {
+	running_pid=
+	running_pid_file=
+	if [ -n "$PID_FILE" ]; then
+		check_pid_file "$PID_FILE" && return 0
+	fi
+	current_pf=$(config_value PidFile "$DATA_DIR/sshd.pid")
+	check_pid_file "$current_pf" && return 0
+	if [ -r "$ACTIVE_PID_RECORD" ]; then
+		recorded_pf=$(cat "$ACTIVE_PID_RECORD" 2>/dev/null || true)
+		recorded_pf=${recorded_pf%"$CR"}
+		check_pid_file "$recorded_pf" && return 0
+	fi
+	check_pid_file "$DATA_DIR/sshd.pid" && return 0
+	if [ -r "$CONFIG.bak" ]; then
+		bak_pf=$(config_value_in_file "$CONFIG.bak" PidFile "")
+		check_pid_file "$bak_pf" && return 0
+	fi
+	for proc_entry in "$PROC_DIR"/[0-9]*; do
+		[ -d "$proc_entry" ] || continue
+		scan_pid=${proc_entry##*/}
+		is_sshd_pid "$scan_pid" || continue
+		scan_ppid=$(proc_ppid "$scan_pid" 2>/dev/null || true)
+		if [ -n "$scan_ppid" ] && is_sshd_pid "$scan_ppid"; then
+			continue
+		fi
+		running_pid=$scan_pid
+		running_pid_file=
+		return 0
+	done
+	return 1
+}
+
+# Stop only verified sshd listeners instead of calling opensshd.init stop,
+# which sends SIGTERM to whatever PID sits in the default pidfile unchecked.
+stop_sshd() {
+	stop_rounds=0
+	while service_running; do
+		stop_rounds=$((stop_rounds + 1))
+		[ "$stop_rounds" -le 2 ] || fail "failed to stop sshd"
+		target_pid=$running_pid
+		target_pf=$running_pid_file
+		kill "$target_pid" 2>/dev/null || true
+		wait_attempts=0
+		while is_sshd_pid "$target_pid"; do
+			wait_attempts=$((wait_attempts + 1))
+			if [ "$wait_attempts" -eq 20 ]; then
+				kill -9 "$target_pid" 2>/dev/null || true
+			elif [ "$wait_attempts" -ge 30 ]; then
+				fail "failed to stop sshd"
+			fi
+			sleep 0.1
+		done
+		[ -z "$target_pf" ] || rm -f "$target_pf"
+	done
+	rm -f "$ACTIVE_PID_RECORD"
+}
+
+# Uses running_pid from service_running. Unreadable memberships are not safe.
+# Android kills an app through its per-UID cgroup, so only a uid_N segment binds
+# sshd to the manager. Paths such as /apps, /system or /top-app are shared
+# scheduling classes, and a daemon left in them survives the manager.
+service_app_bound() {
+	[ -r "$PROC_DIR/$running_pid/cgroup" ] || { printf unknown; return; }
+	has_line=0
+	parsed=1
+	while IFS= read -r line || [ -n "$line" ]; do
+		line=${line%"$CR"}
+		[ -n "$line" ] || continue
+		has_line=1
+		rest=${line#*:}
+		[ "$rest" != "$line" ] || { parsed=0; continue; }
+		cg_path=${rest#*:}
+		[ "$cg_path" != "$rest" ] || { parsed=0; continue; }
+		case "/$cg_path/" in
+			*/uid_*)
+				uid_part=${cg_path#*uid_}
+				uid_part=${uid_part%%/*}
+				case "$uid_part" in
+					''|*[!0-9]*) parsed=0 ;;
+					*) printf 1; return ;;
+				esac
+				;;
+		esac
+	done < "$PROC_DIR/$running_pid/cgroup"
+	if [ "$has_line" -eq 1 ] && [ "$parsed" -eq 1 ]; then
+		printf 0
+	else
+		printf unknown
+	fi
+}
+
+service_action() {
+	case "$1" in
+		start) start_sshd ;;
+		stop) stop_sshd ;;
+		restart)
+			stop_sshd
+			start_sshd
+			;;
+		*) fail "invalid service action" ;;
+	esac
+}
+
+local_address() {
+	address=
+	route_out=$("$IP_BIN" -4 route get 1.1.1.1 2>/dev/null || true)
+	if [ -n "$route_out" ]; then
+		set -f
+		# shellcheck disable=SC2086
+		set -- $route_out
+		set +f
+		while [ "$#" -ge 2 ]; do
+			if [ "$1" = src ]; then
+				address=$2
+				break
+			fi
+			shift
+		done
+	fi
+	if [ -z "$address" ]; then
+		addr_out=$("$IP_BIN" -4 addr show 2>/dev/null || true)
+		if [ -n "$addr_out" ]; then
+			set -f
+			# shellcheck disable=SC2086
+			set -- $addr_out
+			set +f
+			while [ "$#" -ge 2 ]; do
+				if [ "$1" = inet ]; then
+					candidate_ip=${2%%/*}
+					case "$candidate_ip" in
+						127.*) ;;
+						*) address=$candidate_ip; break ;;
+					esac
+				fi
+				shift
+			done
+		fi
+	fi
+	if [ -z "$address" ]; then
+		if_out=$("$IFCONFIG_BIN" 2>/dev/null || true)
+		if [ -n "$if_out" ]; then
+			set -f
+			# shellcheck disable=SC2086
+			set -- $if_out
+			set +f
+			while [ "$#" -ge 2 ]; do
+				if [ "$1" = inet ]; then
+					candidate_ip=${2#addr:}
+					candidate_ip=${candidate_ip%%/*}
+					case "$candidate_ip" in
+						''|127.*|*[!0-9.]*) ;;
+						*.*.*.*) address=$candidate_ip; break ;;
+					esac
+				fi
+				shift
+			done
+		fi
+	fi
+	printf '%s' "$address"
+}
+
+command=${1:-}
+case "$command" in
+	state)
+		state=stopped
+		app_bound=0
+		state_address=$(local_address)
+		state_port=$(effective_listen_port)
+		if service_running; then
+			state=running
+			app_bound=$(service_app_bound)
+			if bound_listen_endpoint "$running_pid" "$state_address"; then
+				[ -z "$bound_addr" ] || state_address=$bound_addr
+				state_port=$bound_port
+			fi
+		fi
+		printf 'state\t%s\nport\t%s\naddress\t%s\napp-bound\t%s\n' \
+			"$state" "$state_port" "$state_address" "$app_bound"
+		;;
+	service)
+		[ "$#" -eq 2 ] || fail "usage: service start|stop|restart"
+		service_action "$2"
+		;;
+	keys)
+		[ "$#" -ge 3 ] || fail "usage: keys list|add|delete root|shell"
+		action=$2
+		user=$3
+		require_user "$user"
+		case "$action" in
+			list) [ "$#" -eq 3 ] || fail "unexpected argument"; keys_list "$user" ;;
+			add) [ "$#" -eq 4 ] || fail "missing public key"; keys_add "$user" "$4" ;;
+			delete) [ "$#" -eq 4 ] || fail "missing public key"; keys_delete "$user" "$4" ;;
+			*) fail "invalid keys action" ;;
+		esac
+		;;
+	settings)
+		case "${2:-}" in
+			get) [ "$#" -eq 2 ] || fail "unexpected argument"; settings_get ;;
+			set) [ "$#" -eq 4 ] || fail "usage: settings set name value"; settings_set "$3" "$4" ;;
+			*) fail "invalid settings action" ;;
+		esac
+		;;
+	config)
+		case "${2:-}" in
+			get)
+				[ "$#" -eq 2 ] || fail "unexpected argument"
+				printf 'config\t'
+				encode_file "$CONFIG"
+				printf '\n'
+				;;
+			save)
+				[ "$#" -eq 3 ] || [ "$#" -eq 4 ] || fail "missing config"
+				lock_config
+				if [ "$#" -eq 4 ]; then
+					expected_base=$CONFIG.base.$$
+					if [ -n "$4" ]; then
+						decode_to "$4" "$expected_base"
+					else
+						: > "$expected_base"
+					fi
+					cmp -s "$expected_base" "$CONFIG" ||
+						fail "Configuration changed. Reload the WebUI before saving your edits."
+				fi
+				candidate=$CONFIG.tmp.$$
+				decode_to "$3" "$candidate"
+				[ -s "$candidate" ] || fail "sshd_config cannot be empty"
+				install_config "$candidate"
+				unlock_config
+				;;
+			*) fail "invalid config action" ;;
+		esac
+	;;
+	*) fail "unknown command" ;;
+esac

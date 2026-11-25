@@ -11,11 +11,20 @@ mkdir -p "$TMPDIR" /data/adb/ssh/bin /data/adb/ssh/usr/lib /data/adb/ssh/usr/lib
 unzip -o "$ZIPFILE" 'common/opensshd.init' -d "$MODPATH/tmp" >&2
 unzip -o "$ZIPFILE" 'common/wrapper' -d "$MODPATH/tmp" >&2
 unzip -o "$ZIPFILE" 'common/passwd' -d "$MODPATH/tmp" >&2
+unzip -o "$ZIPFILE" 'common/ksu-ssh-webui' -d "$MODPATH/tmp" >&2
 unzip -o "$ZIPFILE" "arch/$BIN_ARCH/*" -d "$TMPDIR" >&2
+
+# Stop any running daemon with the bundled controller before overwriting binaries,
+# so upgrades from older releases cannot bypass custom PidFile or /proc verification.
+if [ -x /data/adb/ssh/usr/libexec/ssh-core/sshd ]; then
+    sh "$TMPDIR/common/ksu-ssh-webui" service stop >/dev/null 2>&1 ||
+        abort "failed to stop running sshd"
+fi
 
 mv "$TMPDIR/common/opensshd.init" "$MODPATH"
 mv "$TMPDIR/common/wrapper" /data/adb/ssh/usr/libexec/ssh-core
 mv "$TMPDIR/common/passwd" /data/adb/ssh/bin/
+mv "$TMPDIR/common/ksu-ssh-webui" /data/adb/ssh/bin/
 mv "$TMPDIR/arch/$BIN_ARCH/lib"/* /data/adb/ssh/usr/lib/ || abort "cannot install SSH libraries"
 mv "$TMPDIR/arch/$BIN_ARCH/bin"/* /data/adb/ssh/usr/libexec/ssh-core/ || abort "cannot install SSH binaries"
 
@@ -90,6 +99,7 @@ rm -rf "$TMPDIR" "$MODPATH/arch"
 
 chmod -R 755 /data/adb/ssh/usr/libexec/ssh-core
 chmod 755 /data/adb/ssh/bin/passwd
+chmod 755 /data/adb/ssh/bin/ksu-ssh-webui
 chmod -R 644 /data/adb/ssh/usr/lib/*
 chmod 755 "$MODPATH/opensshd.init"
 chmod 600 /data/ssh/sshd_config
