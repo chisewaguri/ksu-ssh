@@ -1,0 +1,638 @@
+diff -urN a/android-tweaks.c b/android-tweaks.c
+--- a/android-tweaks.c	1970-01-01 07:00:00.000000000 +0700
++++ b/android-tweaks.c	2026-11-25 21:40:42.964999363 +0700
+@@ -0,0 +1,159 @@
++#include "android-tweaks.h"
++#include <stdlib.h>
++#include <limits.h>
++#include "config.h"
++
++//char *sshelper_user = NULL;
++
++//static struct passwd android_pass = { "", "", 0, 0, "", "" };
++
++/*
++ * This is a stand-in for getpwuid() on an Android system
++ * running without root authority, so the usual system call
++ * cannot be made. All references to getpwuid() must be
++ * redirected here.
++ * 
++ */
++
++static char datadir_root[] = "/data/ssh/root/";
++static char datadir_shell[] = "/data/ssh/shell/";
++static int android_uid_tweak_isLoaded = 0;
++static uid_t android_uid_tweak_uidRoot=0;
++static uid_t android_uid_tweak_uidShell=2000;
++
++static void android_uid_tweak_load(void) {
++	struct passwd *pw;
++	if(android_uid_tweak_isLoaded)
++		return;
++	android_uid_tweak_isLoaded = 1;
++	pw = getpwnam("root");
++	if(pw != NULL)
++		android_uid_tweak_uidRoot = pw->pw_uid;
++	pw = getpwnam("shell");
++	if(pw != NULL)
++		android_uid_tweak_uidShell = pw->pw_uid;
++}
++
++static char* getUidDir(uid_t uid) {
++	if(uid == android_uid_tweak_uidRoot)
++		return datadir_root;
++	else if(uid == android_uid_tweak_uidShell)
++		return datadir_shell;
++	return NULL;
++}
++
++struct passwd* getpwuida(uid_t uid) {
++	char *new_dir;
++	struct passwd *pw;
++	android_uid_tweak_load();
++	pw = getpwuid(uid);
++	if(pw != NULL && (new_dir = getUidDir(uid)) != NULL) {
++		pw->pw_dir = new_dir;
++	}
++	if(pw) {
++		pw->pw_passwd="";
++#ifdef HAVE_STRUCT_PASSWD_PW_GECOS
++		pw->pw_gecos="";
++#endif
++	}
++	return pw;
++}
++
++// these empty definitions are meant to prevent calling undefined functions
++// from a library that would be a nightmare to try to include
++
++// void *dlopen(const char *__file, int __mode) {
++// 	return NULL;
++// }
++//
++// struct protoent *getprotobyname(const char *name) {
++// 	return NULL;
++// }
++
++struct passwd *getpwnama(const char *name) {
++	char *new_dir;
++	struct passwd *pw;
++	android_uid_tweak_load();
++	pw = getpwnam(name);
++	if(pw != NULL && (new_dir = getUidDir(pw->pw_uid)) != NULL) {
++		pw->pw_dir = new_dir;
++	}
++	if(pw) {
++		pw->pw_passwd="";
++#ifdef HAVE_STRUCT_PASSWD_PW_GECOS
++		pw->pw_gecos="";
++#endif
++	}
++	return pw;
++}
++
++// struct servent *getservbyname(const char *name, const char *proto) {
++// 	return NULL;
++// }
++//
++// struct group *getgrgid(gid_t gid) {
++// 	return NULL;
++// }
++
++void endgrent(void) {
++}
++
++void endpwent(void) {
++}
++
++void setpwent(void) {
++}
++
++struct passwd *getpwent(void) {
++	return NULL;
++}
++
++// struct group *getgrnam(const char *name) {
++// 	return NULL;
++// }
++//
++// int getgrouplist(const char *user, gid_t group, gid_t *groups, int *ngroups) {
++// 	return 0;
++// }
++//
++// struct spwd *getspnam(const char *name) {
++// 	return NULL;
++// }
++//
++// int initgroups(const char *user, gid_t group) {
++// 	return 0;
++// }
++
++//int getaddrinfo(const char *node, const char *service,
++//               const struct addrinfo *hints,
++//                struct addrinfo **res) {
++//	return 0;
++//}
++
++// netdb:
++
++//int getaddrinfo (const char *__restrict __name,
++//			const char *__restrict __service,
++//			const struct addrinfo *__restrict __req,
++//			struct addrinfo **__restrict __pai) {
++//	return 0;
++//}
++
++static char path_user[PATH_MAX] = ":";
++static char path_suser[PATH_MAX] = ":";
++
++const char* get_path_android(char root) {
++	char *moddir;
++	char *storage = root?path_suser:path_user;
++
++	if(*storage == ':') {
++		moddir = getenv("MODDIR");
++		const char *formatter = root ?
++		    "/system/bin:/system/xbin:/system/sbin:%s/usr/bin" :
++		    "/system/bin:/system/xbin:%s/usr/bin";
++		if(snprintf(storage, PATH_MAX, formatter, moddir) >= PATH_MAX) {
++			storage[0] = '\0';
++		}
++	}
++	return storage;
++}
+diff -urN a/android-tweaks.h b/android-tweaks.h
+--- a/android-tweaks.h	1970-01-01 07:00:00.000000000 +0700
++++ b/android-tweaks.h	2026-11-25 21:40:42.965104724 +0700
+@@ -0,0 +1,20 @@
++#include <sys/types.h>
++#include <pwd.h>
++#include <unistd.h>
++#include <netdb.h>
++
++#ifndef ANDROID_TWEAKS_H
++#define ANDROID_TWEAKS_H
++
++struct passwd* getpwuida(uid_t uid);
++struct passwd* getpwnama(const char *name);
++
++const char* get_path_android(char root);
++
++//char *sshelper_user;
++void setpwent(void);
++void endpwent(void);
++void endgrent(void);
++struct passwd *getpwent(void);
++
++#endif
+diff -urN a/auth2-pubkey.c b/auth2-pubkey.c
+--- a/auth2-pubkey.c	2026-11-05 06:57:26.000000000 +0700
++++ b/auth2-pubkey.c	2026-11-25 21:40:42.965364963 +0700
+@@ -442,7 +442,7 @@
+ 	/* Prepare and verify the user for the command */
+ 	username = percent_expand(options.authorized_principals_command_user,
+ 	    "u", user_pw->pw_name, (char *)NULL);
+-	runas_pw = getpwnam(username);
++	runas_pw = getpwnama(username);
+ 	if (runas_pw == NULL) {
+ 		error("AuthorizedPrincipalsCommandUser \"%s\" not found: %s",
+ 		    username, strerror(errno));
+@@ -719,7 +719,7 @@
+ 	/* Prepare and verify the user for the command */
+ 	username = percent_expand(options.authorized_keys_command_user,
+ 	    "u", user_pw->pw_name, (char *)NULL);
+-	runas_pw = getpwnam(username);
++	runas_pw = getpwnama(username);
+ 	if (runas_pw == NULL) {
+ 		error("AuthorizedKeysCommandUser \"%s\" not found: %s",
+ 		    username, strerror(errno));
+diff -urN a/auth.c b/auth.c
+--- a/auth.c	2026-11-05 06:57:26.000000000 +0700
++++ b/auth.c	2026-11-25 21:40:42.965982293 +0700
+@@ -41,8 +41,10 @@
+ #include <login.h>
+ #endif
+ #ifdef USE_SHADOW
++#ifndef __ANDROID__
+ #include <shadow.h>
+ #endif
++#endif
+ #include <stdarg.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -474,7 +476,7 @@
+ 
+ 	ci = server_get_connection_info(ssh, 1, options.use_dns);
+ 	ci->user = user;
+-	ci->user_invalid = getpwnam(user) == NULL;
++	ci->user_invalid = getpwnama(user) == NULL;
+ 	parse_server_match_config(&options, &includes, ci);
+ 	log_change_level(options.log_level);
+ 	log_verbose_reset();
+@@ -489,7 +491,7 @@
+ 	aix_setauthdb(user);
+ #endif
+ 
+-	pw = getpwnam(user);
++	pw = getpwnama(user);
+ 
+ #if defined(_AIX) && defined(HAVE_SETAUTHDB)
+ 	aix_restoreauthdb();
+diff -urN a/includes.h b/includes.h
+--- a/includes.h	2026-11-05 06:57:26.000000000 +0700
++++ b/includes.h	2026-11-25 21:40:42.966393059 +0700
+@@ -181,4 +181,6 @@
+ 
+ #include "entropy.h"
+ 
++#include "android-tweaks.h"
++
+ #endif /* INCLUDES_H */
+diff -urN a/loginrec.c b/loginrec.c
+--- a/loginrec.c	2026-11-05 06:57:26.000000000 +0700
++++ b/loginrec.c	2026-11-25 21:40:42.966740424 +0700
+@@ -292,7 +292,7 @@
+ 	 * reliably search wtmp(x) for the last login (see
+ 	 * wtmp_get_entry().)
+ 	 */
+-	pw = getpwuid(uid);
++	pw = getpwuida(uid);
+ 	if (pw == NULL)
+ 		fatal("%s: Cannot find account for uid %ld", __func__,
+ 		    (long)uid);
+@@ -365,7 +365,7 @@
+ 
+ 	if (username) {
+ 		strlcpy(li->username, username, sizeof(li->username));
+-		pw = getpwnam(li->username);
++		pw = getpwnama(li->username);
+ 		if (pw == NULL) {
+ 			fatal("%s: Cannot find user \"%s\"", __func__,
+ 			    li->username);
+diff -urN a/logintest.c b/logintest.c
+--- a/logintest.c	2026-11-05 06:57:26.000000000 +0700
++++ b/logintest.c	2026-11-25 21:40:42.967245628 +0700
+@@ -95,7 +95,7 @@
+ 
+ 	printf("**\n** Testing the API...\n**\n");
+ 
+-	pw = getpwuid(getuid());
++	pw = getpwuida(getuid());
+ 	strlcpy(username, pw->pw_name, sizeof(username));
+ 
+ 	/* gethostname(hostname, sizeof(hostname)); */
+diff -urN a/Makefile.in b/Makefile.in
+--- a/Makefile.in	2026-11-05 06:57:26.000000000 +0700
++++ b/Makefile.in	2026-11-25 21:40:42.968334766 +0700
+@@ -108,20 +108,23 @@
+ 	kexgexc.o kexgexs.o kexmlkem768ecdh.o \
+ 	kexsntrup761x25519.o kexmlkem768x25519.o sntrup761.o kexgen.o \
+ 	sftp-realpath.o platform-pledge.o platform-tracing.o platform-misc.o \
+-	sshbuf-io.o misc-agent.o ssherr-libcrypto.o
++	sshbuf-io.o misc-agent.o ssherr-libcrypto.o \
++	android-tweaks.o
+ 
+ P11OBJS= ssh-pkcs11-client.o
+ 
+ SKOBJS=	ssh-sk-client.o
+ 
+ SSHOBJS= ssh.o readconf.o clientloop.o sshtty.o \
+-	sshconnect.o sshconnect2.o mux.o ssh-pkcs11.o $(SKOBJS)
++	sshconnect.o sshconnect2.o mux.o ssh-pkcs11.o $(SKOBJS) \
++	android-tweaks.o
+ 
+ SSHDOBJS=sshd.o \
+ 	platform-listen.o \
+ 	servconf.o srclimit.o groupaccess.o auth2-methods.o \
+ 	dns.o fatal.o compat.o utf8.o authfd.o canohost.o \
+-	$(P11OBJS) $(SKOBJS)
++	$(P11OBJS) $(SKOBJS) \
++	android-tweaks.o
+ 
+ SSHD_SESSION_OBJS=sshd-session.o auth-rhosts.o auth-passwd.o \
+ 	audit.o audit-bsm.o audit-linux.o platform.o \
+@@ -134,7 +137,8 @@
+ 	auth2-gss.o gss-serv.o gss-serv-krb5.o \
+ 	loginrec.o auth-pam.o auth-shadow.o auth-sia.o \
+ 	sftp-server.o sftp-common.o \
+-	uidswap.o platform-listen.o $(P11OBJS) $(SKOBJS)
++	uidswap.o platform-listen.o $(P11OBJS) $(SKOBJS) \
++	android-tweaks.o
+ 
+ SSHD_AUTH_OBJS=sshd-auth.o \
+ 	auth2-methods.o \
+@@ -149,7 +153,8 @@
+ 	sandbox-null.o sandbox-rlimit.o sandbox-darwin.o \
+ 	sandbox-seccomp-filter.o sandbox-capsicum.o  sandbox-solaris.o \
+ 	sftp-server.o sftp-common.o \
+-	uidswap.o $(P11OBJS) $(SKOBJS)
++	uidswap.o $(P11OBJS) $(SKOBJS) \
++	android-tweaks.o
+ 
+ SFTP_CLIENT_OBJS=sftp-common.o sftp-client.o sftp-glob.o ssherr-nolibcrypto.o
+ 
+diff -urN a/misc.c b/misc.c
+--- a/misc.c	2026-11-05 06:57:26.000000000 +0700
++++ b/misc.c	2026-11-25 21:40:42.968994628 +0700
+@@ -1309,11 +1309,11 @@
+ 		/* else					~user */
+ 	}
+ 	if (user != NULL) {
+-		if ((pw = getpwnam(user)) == NULL) {
++		if ((pw = getpwnama(user)) == NULL) {
+ 			error_f("No such user %s", user);
+ 			goto out;
+ 		}
+-	} else if ((pw = getpwuid(uid)) == NULL) {
++	} else if ((pw = getpwuida(uid)) == NULL) {
+ 		error_f("No such uid %ld", (long)uid);
+ 		goto out;
+ 	}
+@@ -1930,7 +1930,7 @@
+ 		if (r > 0 && (size_t)r < len)
+ 			return;
+ 	}
+-	r = snprintf(s, len, "/tmp/ssh-XXXXXXXXXXXX");
++	r = snprintf(s, len, "/data/local/tmp/ssh-XXXXXXXXXXXX");
+ 	if (r < 0 || (size_t)r >= len)
+ 		fatal_f("template string too short");
+ }
+@@ -2859,7 +2859,7 @@
+ 		error("%s: inconsistent arguments", tag); /* XXX fatal? */
+ 		return 0;
+ 	}
+-	if (pw == NULL && (pw = getpwuid(getuid())) == NULL) {
++	if (pw == NULL && (pw = getpwuida(getuid())) == NULL) {
+ 		error("%s: no user for current uid", tag);
+ 		return 0;
+ 	}
+@@ -3259,7 +3259,7 @@
+ 	if ((cp = getenv("HOME")) != NULL && *cp != '\0')
+ 		return xstrdup(cp);
+ 
+-	if ((pw = getpwuid(getuid())) != NULL && *pw->pw_dir != '\0')
++	if ((pw = getpwuida(getuid())) != NULL && *pw->pw_dir != '\0')
+ 		return xstrdup(pw->pw_dir);
+ 
+ 	return NULL;
+diff -urN a/openbsd-compat/explicit_bzero.c b/openbsd-compat/explicit_bzero.c
+--- a/openbsd-compat/explicit_bzero.c	2026-11-05 06:57:26.000000000 +0700
++++ b/openbsd-compat/explicit_bzero.c	2026-11-25 21:40:42.969658663 +0700
+@@ -39,7 +39,9 @@
+  * Indirect bzero through a volatile pointer to hopefully avoid
+  * dead-store optimisation eliminating the call.
+  */
+-static void (* volatile ssh_bzero)(void *, size_t) = bzero;
++//static void (* volatile ssh_bzero)(void *, size_t) = bzero;
++//static void (* volatile ssh_memset)(void, int, size_t) = memset;
++static void* _Nonnull (* volatile ssh_memset)(void* _Nonnull, int, size_t) = memset;
+ 
+ void
+ explicit_bzero(void *p, size_t n)
+@@ -57,7 +59,8 @@
+ # endif
+ #endif
+ 
+-	ssh_bzero(p, n);
++	ssh_memset(p, 0, n);
++	//ssh_bzero(p, n);
+ }
+ 
+ #endif /* HAVE_MEMSET_S */
+diff -urN a/openbsd-compat/getrrsetbyname.c b/openbsd-compat/getrrsetbyname.c
+--- a/openbsd-compat/getrrsetbyname.c	2026-11-05 06:57:26.000000000 +0700
++++ b/openbsd-compat/getrrsetbyname.c	2026-11-25 21:40:42.969879827 +0700
+@@ -192,6 +192,7 @@
+     unsigned int rdtype, unsigned int flags,
+     struct rrsetinfo **res)
+ {
++#if 0
+ 	struct __res_state *_resp = _THREAD_PRIVATE(_res, _res, &_res);
+ 	int result;
+ 	struct rrsetinfo *rrset = NULL;
+@@ -202,6 +203,7 @@
+ 	unsigned int index_ans, index_sig;
+ 	u_char answer[ANSWER_BUFFER_SIZE];
+ 
++
+ 	/* check for invalid class and type */
+ 	if (rdclass > 0xffff || rdtype > 0xffff) {
+ 		result = ERRSET_INVAL;
+@@ -349,6 +351,8 @@
+ 	if (response != NULL)
+ 		free_dns_response(response);
+ 	return (result);
++#endif
++	return ERRSET_NODATA;
+ }
+ 
+ void
+diff -urN a/openbsd-compat/glob.c b/openbsd-compat/glob.c
+--- a/openbsd-compat/glob.c	2026-11-05 06:57:26.000000000 +0700
++++ b/openbsd-compat/glob.c	2026-11-25 21:40:42.970265508 +0700
+@@ -393,7 +393,7 @@
+ 		if (issetugid() != 0 || (h = getenv("HOME")) == NULL) {
+ #endif
+ 		if ((getuid() != geteuid()) || (h = getenv("HOME")) == NULL) {
+-			if ((pwd = getpwuid(getuid())) == NULL)
++			if ((pwd = getpwuida(getuid())) == NULL)
+ 				return pattern;
+ 			else
+ 				h = pwd->pw_dir;
+@@ -402,7 +402,7 @@
+ 		/*
+ 		 * Expand a ~user
+ 		 */
+-		if ((pwd = getpwnam((char*) patbuf)) == NULL)
++		if ((pwd = getpwnama((char*) patbuf)) == NULL)
+ 			return pattern;
+ 		else
+ 			h = pwd->pw_dir;
+diff -urN a/openbsd-compat/pwcache.c b/openbsd-compat/pwcache.c
+--- a/openbsd-compat/pwcache.c	2026-11-05 06:57:26.000000000 +0700
++++ b/openbsd-compat/pwcache.c	2026-11-25 21:40:42.970679508 +0700
+@@ -64,7 +64,7 @@
+ #endif
+ 			pwopen = 1;
+ 		}
+-		if ((pw = getpwuid(uid)) == NULL) {
++		if ((pw = getpwuida(uid)) == NULL) {
+ 			if (nouser)
+ 				return (NULL);
+ 			(void)snprintf(nbuf, sizeof(nbuf), "%lu", (u_long)uid);
+diff -urN a/openbsd-compat/xcrypt.c b/openbsd-compat/xcrypt.c
+--- a/openbsd-compat/xcrypt.c	2026-11-05 06:57:26.000000000 +0700
++++ b/openbsd-compat/xcrypt.c	2026-11-25 21:40:42.970885181 +0700
+@@ -47,8 +47,10 @@
+ # endif
+ 
+ # if defined(HAVE_SHADOW_H) && !defined(DISABLE_SHADOW)
++# ifndef __ANDROID__
+ #  include <shadow.h>
+ # endif
++# endif
+ 
+ # if defined(HAVE_GETPWANAM) && !defined(DISABLE_SHADOW)
+ #  include <sys/label.h>
+diff -urN a/scp.c b/scp.c
+--- a/scp.c	2026-11-05 06:57:26.000000000 +0700
++++ b/scp.c	2026-11-25 21:40:42.971330990 +0700
+@@ -630,7 +630,7 @@
+ 	if (iamremote)
+ 		mode = MODE_SCP;
+ 
+-	if ((pwd = getpwuid(userid = getuid())) == NULL)
++	if ((pwd = getpwuida(userid = getuid())) == NULL)
+ 		fatal("unknown user %u", (u_int) userid);
+ 
+ 	if (!isatty(STDOUT_FILENO))
+diff -urN a/servconf.c b/servconf.c
+--- a/servconf.c	2026-11-05 06:57:26.000000000 +0700
++++ b/servconf.c	2026-11-25 21:40:42.972383887 +0700
+@@ -801,7 +801,7 @@
+ 	if (user == NULL)
+ 		goto out;
+ 
+-	if ((pw = getpwnam(user)) == NULL) {
++	if ((pw = getpwnama(user)) == NULL) {
+ 		debug("Can't match group at line %d because user %.100s does "
+ 		    "not exist", line, user);
+ 	} else if (ga_init(pw->pw_name, pw->pw_gid) == 0) {
+diff -urN a/session.c b/session.c
+--- a/session.c	2026-11-05 06:57:26.000000000 +0700
++++ b/session.c	2026-11-25 21:40:42.997587917 +0700
+@@ -249,7 +249,7 @@
+ 		return;
+ 
+ 	temporarily_use_uid(pw);
+-	auth_info_file = xstrdup("/tmp/sshauth.XXXXXXXXXXXXXXX");
++	auth_info_file = xstrdup("/data/local/tmp/sshauth.XXXXXXXXXXXXXXX");
+ 	if ((fd = mkstemp(auth_info_file)) == -1) {
+ 		error_f("mkstemp: %s", strerror(errno));
+ 		goto out;
+diff -urN a/sftp-server.c b/sftp-server.c
+--- a/sftp-server.c	2026-11-05 06:57:26.000000000 +0700
++++ b/sftp-server.c	2026-11-25 21:40:42.974482890 +0700
+@@ -1276,7 +1276,7 @@
+ 	else if (S_ISREG(sb.st_mode)) {
+ 		/* Race-free rename of regular files */
+ 		if (link(oldpath, newpath) == -1) {
+-			if (errno == EOPNOTSUPP || errno == ENOSYS
++			if (errno == EOPNOTSUPP || errno == ENOSYS || errno == EPERM
+ #ifdef EXDEV
+ 			    || errno == EXDEV
+ #endif
+@@ -1725,7 +1725,7 @@
+ 	debug3("request %u: home-directory \"%s\"", id, username);
+ 	if (username[0] == '\0') {
+ 		user_pw = pw;
+-	} else if ((user_pw = getpwnam(username)) == NULL) {
++	} else if ((user_pw = getpwnama(username)) == NULL) {
+ 		send_status(id, SSH2_FX_FAILURE);
+ 		goto out;
+ 	}
+@@ -1760,7 +1760,7 @@
+ 	while (sshbuf_len(uids) != 0) {
+ 		if ((r = sshbuf_get_u32(uids, &n)) != 0)
+ 			fatal_fr(r, "parse inner uid");
+-		user_pw = getpwuid((uid_t)n);
++		user_pw = getpwuida((uid_t)n);
+ 		name = user_pw == NULL ? "" : user_pw->pw_name;
+ 		debug3_f("uid %u => \"%s\"", n, name);
+ 		if ((r = sshbuf_put_cstring(usernames, name)) != 0)
+diff -urN a/sftp-server-main.c b/sftp-server-main.c
+--- a/sftp-server-main.c	2026-11-05 06:57:26.000000000 +0700
++++ b/sftp-server-main.c	2026-11-25 21:40:42.975008013 +0700
+@@ -42,7 +42,7 @@
+ 	/* Ensure that fds 0, 1 and 2 are open or directed to /dev/null */
+ 	sanitise_stdfd();
+ 
+-	if ((user_pw = getpwuid(getuid())) == NULL) {
++	if ((user_pw = getpwuida(getuid())) == NULL) {
+ 		fprintf(stderr, "No user found for uid %lu\n",
+ 		    (u_long)getuid());
+ 		return 1;
+diff -urN a/ssh-add.c b/ssh-add.c
+--- a/ssh-add.c	2026-11-05 06:57:26.000000000 +0700
++++ b/ssh-add.c	2026-11-25 21:40:42.975375063 +0700
+@@ -1032,7 +1032,7 @@
+ 		struct stat st;
+ 		int count = 0;
+ 
+-		if ((pw = getpwuid(getuid())) == NULL) {
++		if ((pw = getpwuida(getuid())) == NULL) {
+ 			fprintf(stderr, "No user found with uid %u\n",
+ 			    (u_int)getuid());
+ 			ret = 1;
+diff -urN a/ssh.c b/ssh.c
+--- a/ssh.c	2026-11-05 06:57:26.000000000 +0700
++++ b/ssh.c	2026-11-25 21:40:42.976246446 +0700
+@@ -661,7 +661,7 @@
+ 	seed_rng();
+ 
+ 	/* Get user data. */
+-	pw = getpwuid(getuid());
++	pw = getpwuida(getuid());
+ 	if (!pw) {
+ 		logit("No user exists for uid %lu", (u_long)getuid());
+ 		exit(255);
+diff -urN a/sshd-auth.c b/sshd-auth.c
+--- a/sshd-auth.c	2026-11-05 06:57:26.000000000 +0700
++++ b/sshd-auth.c	2026-11-25 21:40:42.977091591 +0700
+@@ -627,7 +627,7 @@
+ 
+ 	/* Store privilege separation user for later use if required. */
+ 	privsep_chroot = (getuid() == 0 || geteuid() == 0);
+-	if ((privsep_pw = getpwnam(SSH_PRIVSEP_USER)) == NULL) {
++	if ((privsep_pw = getpwnama(SSH_PRIVSEP_USER)) == NULL) {
+ 		if (privsep_chroot || options.kerberos_authentication)
+ 			fatal("Privilege separation user %s does not exist",
+ 			    SSH_PRIVSEP_USER);
+diff -urN a/sshd.c b/sshd.c
+--- a/sshd.c	2026-11-05 06:57:26.000000000 +0700
++++ b/sshd.c	2026-11-25 21:40:42.977605445 +0700
+@@ -1753,7 +1753,7 @@
+ 	/* Ensure privsep directory is correctly configured. */
+ 	need_chroot = ((getuid() == 0 || geteuid() == 0) ||
+ 	    options.kerberos_authentication);
+-	if ((getpwnam(SSH_PRIVSEP_USER)) == NULL && need_chroot) {
++	if ((getpwnama(SSH_PRIVSEP_USER)) == NULL && need_chroot) {
+ 		fatal("Privilege separation user %s does not exist",
+ 		    SSH_PRIVSEP_USER);
+ 	}
+diff -urN a/sshd-session.c b/sshd-session.c
+--- a/sshd-session.c	2026-11-05 06:57:26.000000000 +0700
++++ b/sshd-session.c	2026-11-25 21:40:42.978243429 +0700
+@@ -988,7 +988,7 @@
+ 
+ 	/* Store privilege separation user for later use if required. */
+ 	privsep_chroot = (getuid() == 0 || geteuid() == 0);
+-	if ((privsep_pw = getpwnam(SSH_PRIVSEP_USER)) == NULL) {
++	if ((privsep_pw = getpwnama(SSH_PRIVSEP_USER)) == NULL) {
+ 		if (privsep_chroot || options.kerberos_authentication)
+ 			fatal("Privilege separation user %s does not exist",
+ 			    SSH_PRIVSEP_USER);
+diff -urN a/ssh-keygen.c b/ssh-keygen.c
+--- a/ssh-keygen.c	2026-11-05 06:57:26.000000000 +0700
++++ b/ssh-keygen.c	2026-11-25 21:40:42.979023814 +0700
+@@ -3391,7 +3391,7 @@
+ 	msetlocale();
+ 
+ 	/* we need this for the home * directory.  */
+-	pw = getpwuid(getuid());
++	pw = getpwuida(getuid());
+ 	if (!pw)
+ 		fatal("No user exists for uid %lu", (u_long)getuid());
+ 	pw = pwcopy(pw);
+diff -urN a/ssh-keysign.c b/ssh-keysign.c
+--- a/ssh-keysign.c	2026-11-05 06:57:26.000000000 +0700
++++ b/ssh-keysign.c	2026-11-25 21:40:42.980070625 +0700
+@@ -205,7 +205,7 @@
+ 	key_fd[i++] = open(_PATH_HOST_RSA_KEY_FILE, O_RDONLY);
+ 	key_fd[i++] = open(_PATH_HOST_MLDSA44_ED25519_KEY_FILE, O_RDONLY);
+ 
+-	if ((pw = getpwuid(getuid())) == NULL)
++	if ((pw = getpwuida(getuid())) == NULL)
+ 		fatal("getpwuid failed");
+ 	pw = pwcopy(pw);
+ 

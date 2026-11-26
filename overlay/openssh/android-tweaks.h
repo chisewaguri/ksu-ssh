@@ -25,6 +25,10 @@ struct passwd* getpwuida(uid_t uid);
 struct passwd* getpwnama(const char *name);
 struct spwd *getspnam(const char *name);
 char *crypt(const char *, const char *);
+void setpwent(void);
+void endpwent(void);
+void endgrent(void);
+struct passwd *getpwent(void);
 
 const char* get_path_android(char root);
 
