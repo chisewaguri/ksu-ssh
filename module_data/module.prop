@@ -1,6 +1,7 @@
 id=ksu-ssh
 name=KernelSU SSH
-version=v0.28
-versionCode=28
+version=v0.29
+versionCode=29
 author=chisewaguri, D4rCM4rC and Contributors
 description=OpenSSH and Rsync for Android with KernelSU / APatch
+updateJson=https://raw.githubusercontent.com/chisewaguri/ksu-ssh/main/update.json
