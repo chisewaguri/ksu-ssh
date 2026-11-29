@@ -383,7 +383,8 @@ reload_sshd() {
 	rel_attempts=0
 	while [ "$rel_attempts" -lt 20 ]; do
 		sleep 0.1
-		service_running || return 1
+		# sshd re-execs in place on SIGHUP. Any other pid is a different daemon.
+		service_running && [ "$running_pid" = "$rel_old_pid" ] || return 1
 		[ -d "$PROC_DIR/$running_pid/fd" ] || return 0
 		if bound_listen_endpoint "$running_pid" "$(local_address)" &&
 			[ -n "$bound_listeners" ] && [ "$bound_listeners" != "$rel_old_listeners" ]; then
@@ -425,8 +426,11 @@ install_config() {
 			fix_config_permissions "$restore_tmp"
 			mv -f "$restore_tmp" "$CONFIG"
 			restore_tmp=
-			if ! service_running || ( [ -d "$PROC_DIR/$running_pid/fd" ] && ! bound_listen_endpoint "$running_pid" "$(local_address)" ); then
-				stop_sshd 2>/dev/null || true
+			# Judge the daemon that got SIGHUP. A scan could find another sshd.
+			if ! is_sshd_pid "$old_pid" || ( [ -d "$PROC_DIR/$old_pid/fd" ] && ! bound_listen_endpoint "$old_pid" "$(local_address)" ); then
+				if is_sshd_pid "$old_pid"; then
+					kill "$old_pid" 2>/dev/null || true
+				fi
 				( start_sshd 9>&- ) >/dev/null 2>&1 ||
 					fail "SSH failed to reload and could not restart. Restored the previous config."
 			fi
@@ -967,9 +971,19 @@ service_running() {
 		bak_pf=$(config_value_in_file "$CONFIG.bak" PidFile "")
 		check_pid_file "$bak_pf" && return 0
 	fi
+	scan_comm=$(readlink -f "$SSHD_BIN" 2>/dev/null || true)
+	scan_comm=${scan_comm##*/}
+	scan_comm=$(printf '%.15s' "$scan_comm")
 	for proc_entry in "$PROC_DIR"/[0-9]*; do
 		[ -d "$proc_entry" ] || continue
 		scan_pid=${proc_entry##*/}
+		# is_sshd_pid forks per process, which takes minutes on a phone with
+		# ~1000 processes. comm is read without a fork and rules out almost all.
+		if [ -n "$scan_comm" ] && [ -r "$proc_entry/comm" ] &&
+			IFS= read -r proc_comm < "$proc_entry/comm" &&
+			[ "$proc_comm" != "$scan_comm" ]; then
+			continue
+		fi
 		is_sshd_pid "$scan_pid" || continue
 		scan_ppid=$(proc_ppid "$scan_pid" 2>/dev/null || true)
 		if [ -n "$scan_ppid" ] && is_sshd_pid "$scan_ppid"; then
