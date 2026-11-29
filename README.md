@@ -1,6 +1,6 @@
 # KernelSU SSH
 
-OpenSSH and Rsync for rooted Android devices running KernelSU or APatch. Everything runs from `/data/adb/ssh` without touching the system partition, and SSH sessions can read and write internal storage (`/sdcard`).
+OpenSSH and Rsync for rooted Android devices running KernelSU, APatch, or Magisk. Everything runs from `/data/adb/ssh` with no system mounts on KernelSU and APatch, and SSH sessions can read and write internal storage (`/sdcard`).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/webui-dark.png">
@@ -10,13 +10,13 @@ OpenSSH and Rsync for rooted Android devices running KernelSU or APatch. Everyth
 ## Requirements
 
 - Android 7.0 or newer (`arm`, `arm64`, `x86`, `x86_64`), with Android System WebView 61+ for the WebUI
-- [KernelSU](https://github.com/tiann/KernelSU) or [APatch](https://github.com/bmax121/APatch) (Magisk is not supported)
+- [KernelSU](https://github.com/tiann/KernelSU), [APatch](https://github.com/bmax121/APatch), or [Magisk](https://github.com/topjohnwu/Magisk)
 
 ## Install and use
 
-Download the ZIP from [Releases](https://github.com/chisewaguri/ksu-ssh/releases), install it in KernelSU or APatch, and reboot.
+Download the ZIP from [Releases](https://github.com/chisewaguri/ksu-ssh/releases), install it in KernelSU, APatch, or Magisk, and reboot (KernelSU hot install starts SSH without rebooting).
 
-Open the module WebUI from your root manager to start or stop SSH, copy the connect command, change the port or sign-in rules, manage keys, or edit `sshd_config`. Saved changes reload `sshd` right away without dropping open SSH sessions. If `sshd` cannot apply a change, the previous config is restored automatically.
+Open the module WebUI from your root manager (on Magisk, tap **Action** to launch KsuWebUIStandalone or WebUI X) to start or stop SSH, copy the connect command, change the port or sign-in rules, manage keys, or edit `sshd_config`. Saved changes reload `sshd` right away without dropping open SSH sessions. If `sshd` cannot apply a change, the previous config is restored automatically.
 
 SSH keys work out of the box for both `root` and `shell`. To set a password, run `passwd shell` or `passwd root` in a root terminal. Root password login also requires setting **Root sign-in** to **Key or password** on the Access tab.
 

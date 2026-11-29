@@ -67,7 +67,7 @@ async function showPage(name) {
 }
 
 async function run(args) {
-  if (typeof window.ksu === "undefined") throw new Error("Open this WebUI inside KernelSU or APatch");
+  if (typeof window.ksu === "undefined") throw new Error("Open this WebUI in KernelSU, APatch, or a WebUI app");
   // ksu.spawn drops the newline after each stdout line, which merges the tab-separated records.
   const command = [CONTROLLER, ...args].map(shellQuote).join(" ");
   let timeout;

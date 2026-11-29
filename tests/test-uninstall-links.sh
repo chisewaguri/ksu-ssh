@@ -7,9 +7,14 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 mkdir -p "$tmp/bin" "$tmp/ssh-bin"
 
 # Keep the real install link helper and unlink logic, pointed at the fixture.
-sed -n '/^link_if_unowned() {/,/^link_if_unowned .*passwd"/p' "$root/module_data/customize.sh" |
-    sed -e "s|/data/adb/ssh/bin/\$f|$tmp/ssh-bin/\$f|g" \
-        -e "s|\\\$BINDIR|$tmp/bin|g" > "$tmp/install-links"
+{
+    printf 'MODPATH=%s/mod-ksu\n' "$tmp"
+    printf 'BINDIR=%s/bin\n' "$tmp"
+    sed -n '/^link_if_unowned() {/,/^fi$/p' "$root/module_data/customize.sh" |
+        sed -e "s|/data/adb/ssh/bin/\$f|$tmp/ssh-bin/\$f|g"
+} > "$tmp/install-links"
+mkdir -p "$tmp/mod-ksu"
+: > "$tmp/mod-ksu/action.sh"
 sed -e "s|/data/adb/ssh/bin/ksu-ssh-webui|$tmp/stop-controller|g" \
     -e '4,5c\:' \
     -e "s|BINDIR=/data/adb/ksu/bin|BINDIR=$tmp/bin|" \
@@ -44,6 +49,35 @@ if [ "$symlinks" = true ]; then
         echo 'install overwrote a non-owned binary' >&2
         exit 1
     }
+    [ ! -e "$tmp/mod-ksu/action.sh" ] || {
+        echo 'KernelSU install did not remove action.sh' >&2
+        exit 1
+    }
+    [ -f "$tmp/mod-ksu/skip_mount" ] || {
+        echo 'KernelSU install did not create skip_mount' >&2
+        exit 1
+    }
+
+    # Verify Magisk branch keeps action.sh, skips skip_mount, and links system/bin.
+    mkdir -p "$tmp/mod-magisk"
+    : > "$tmp/mod-magisk/action.sh"
+    {
+        printf 'MODPATH=%s/mod-magisk\n' "$tmp"
+        printf 'BINDIR=\n'
+        sed -n '/^link_if_unowned() {/,/^fi$/p' "$root/module_data/customize.sh" |
+            sed -e "s|/data/adb/ssh/bin/\$f|$tmp/ssh-bin/\$f|g"
+    } > "$tmp/install-magisk"
+    sh "$tmp/install-magisk"
+    [ -f "$tmp/mod-magisk/action.sh" ] && [ -x "$tmp/mod-magisk/action.sh" ] || {
+        echo 'Magisk install did not keep executable action.sh' >&2
+        exit 1
+    }
+    [ ! -e "$tmp/mod-magisk/skip_mount" ] || {
+        echo 'Magisk install unexpectedly created skip_mount' >&2
+        exit 1
+    }
+    [ "$(readlink "$tmp/mod-magisk/system/bin/ssh")" = /data/adb/ssh/usr/libexec/ssh-core/wrapper ]
+    [ "$(readlink "$tmp/mod-magisk/system/bin/passwd")" = /data/adb/ssh/bin/passwd ]
 fi
 
 # Failed stop must abort uninstall before removing commands.

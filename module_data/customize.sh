@@ -32,8 +32,10 @@ if [ "$KSU" = true ]; then
     BINDIR=/data/adb/ksu/bin
 elif [ "$APATCH" = true ]; then
     BINDIR=/data/adb/ap/bin
+elif [ -n "$MAGISK_VER_CODE" ]; then
+    BINDIR=
 else
-    abort "This module requires KernelSU or APatch"
+    abort "This module requires KernelSU, APatch, or Magisk"
 fi
 
 link_if_unowned() {
@@ -46,11 +48,25 @@ link_if_unowned() {
     fi
 }
 
-for f in scp sftp sftp-server ssh ssh-keygen sshd sshd-session sshd-auth rsync openssl; do
-    ln -sf /data/adb/ssh/usr/libexec/ssh-core/wrapper "/data/adb/ssh/bin/$f"
-    link_if_unowned /data/adb/ssh/usr/libexec/ssh-core/wrapper "$BINDIR/$f"
-done
-link_if_unowned /data/adb/ssh/bin/passwd "$BINDIR/passwd"
+if [ -n "$BINDIR" ]; then
+    for f in scp sftp sftp-server ssh ssh-keygen sshd sshd-session sshd-auth rsync openssl; do
+        ln -sf /data/adb/ssh/usr/libexec/ssh-core/wrapper "/data/adb/ssh/bin/$f"
+        link_if_unowned /data/adb/ssh/usr/libexec/ssh-core/wrapper "$BINDIR/$f"
+    done
+    link_if_unowned /data/adb/ssh/bin/passwd "$BINDIR/passwd"
+    rm -f "$MODPATH/action.sh"
+    touch "$MODPATH/skip_mount"
+else
+    # Magisk does not add a manager bin directory to PATH and has no built-in
+    # WebUI viewer, so expose commands via /system/bin and keep action.sh.
+    mkdir -p "$MODPATH/system/bin"
+    for f in scp sftp sftp-server ssh ssh-keygen sshd sshd-session sshd-auth rsync openssl; do
+        ln -sf /data/adb/ssh/usr/libexec/ssh-core/wrapper "/data/adb/ssh/bin/$f"
+        ln -sf /data/adb/ssh/usr/libexec/ssh-core/wrapper "$MODPATH/system/bin/$f"
+    done
+    ln -sf /data/adb/ssh/bin/passwd "$MODPATH/system/bin/passwd"
+    chmod 755 "$MODPATH/action.sh"
+fi
 
 sed -i "s#^prefix=.*#prefix=/data/adb/ssh#" "$MODPATH/opensshd.init"
 

@@ -74,10 +74,8 @@ fix_dir_permissions() {
 find_flock() {
 	if command -v flock >/dev/null 2>&1; then
 		flock_cmd=flock
-	elif [ -x /data/adb/ksu/bin/busybox ]; then
-		flock_cmd="/data/adb/ksu/bin/busybox flock"
-	elif [ -x /data/adb/ap/bin/busybox ]; then
-		flock_cmd="/data/adb/ap/bin/busybox flock"
+	elif bb=$(PATH="$PATH:/data/adb/ksu/bin:/data/adb/ap/bin:/data/adb/magisk" command -v busybox 2>/dev/null); then
+		flock_cmd="$bb flock"
 	else
 		fail "flock is required"
 	fi

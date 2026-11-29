@@ -27,7 +27,7 @@ id=ksu-ssh
 name=KernelSU SSH
 version=v0.29
 versionCode=29
-description=Mountless SSH for Android
+description=Native OpenSSH server and Rsync with root shell, SFTP, and WebUI
 EOF
 
 cat > "$bin/sshd" <<'EOF'
