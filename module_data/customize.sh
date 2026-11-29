@@ -101,9 +101,12 @@ chmod -R 755 /data/adb/ssh/usr/libexec/ssh-core
 chmod 755 /data/adb/ssh/bin/passwd
 chmod 755 /data/adb/ssh/bin/ksu-ssh-webui
 chmod -R 644 /data/adb/ssh/usr/lib/*
-chmod 755 "$MODPATH/opensshd.init"
+chmod 755 "$MODPATH/opensshd.init" "$MODPATH/service.sh"
 chmod 600 /data/ssh/sshd_config
 chown -R 0:0 /data/adb/ssh
 chown 0:0 /data/ssh/sshd_config
 
 /data/adb/ssh/bin/ssh-keygen -A >/dev/null 2>&1 || true
+
+export MODULE_HOT_INSTALL_REQUEST=true
+export MODULE_HOT_RUN_SCRIPT=service.sh
