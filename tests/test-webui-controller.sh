@@ -22,6 +22,14 @@ PermitRootLogin prohibit-password
 Subsystem sftp internal-sftp
 EOF
 
+cat > "$module/module.prop" <<'EOF'
+id=ksu-ssh
+name=KernelSU SSH
+version=v0.29
+versionCode=29
+description=Mountless SSH for Android
+EOF
+
 cat > "$bin/sshd" <<'EOF'
 #!/bin/sh
 config=
@@ -748,5 +756,39 @@ wait "$service_pid" 2>/dev/null || true
 grep -q "^su exec '$bin/private-devpts' '$module/opensshd.init' start$" "$log"
 SSH_PID_FILE= run service stop
 service_pid=
+
+# Dynamic module.prop description tracks running/stopped status, port, auth mode, and autostart.
+run settings set autostart 0
+grep -qx 'description=status: stopped | autostart off' "$module/module.prop"
+run settings set autostart 1
+grep -qx 'description=status: stopped' "$module/module.prop"
+grep -qx 'id=ksu-ssh' "$module/module.prop"
+assert_mode "$module/module.prop" 644
+
+run settings set password-auth 0
+SSH_TEST_START_PIDFILE=$next_pid_file SSH_PID_FILE= run service start
+grep -qx 'description=status: running | port 2299 | key only' "$module/module.prop"
+SSH_PID_FILE= run service stop
+grep -qx 'description=status: stopped' "$module/module.prop"
+
+run settings set password-auth 1
+SSH_TEST_START_PIDFILE=$next_pid_file SSH_PID_FILE= run service start
+SSH_PID_FILE= run sync-description
+grep -qx 'description=status: running | port 2299 | key + password' "$module/module.prop"
+SSH_PID_FILE= run service stop
+grep -qx 'description=status: stopped' "$module/module.prop"
+
+# Symlinked module.prop must never be followed or overwritten.
+case $(uname -s) in
+	MINGW*|MSYS*) ;;
+	*)
+		prop_target=$tmp/prop-outside
+		printf 'untouched\n' > "$prop_target"
+		rm -f "$module/module.prop"
+		ln -s "$prop_target" "$module/module.prop"
+		run sync-description
+		[ "$(cat "$prop_target")" = untouched ]
+		;;
+esac
 
 printf 'webui controller tests passed\n'

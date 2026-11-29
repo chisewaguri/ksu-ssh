@@ -32,6 +32,7 @@ settings get
 settings set autostart|port|password-auth|root-login value
 config get
 config save BASE64_CONFIG [BASE64_EXPECTED_BASE]
+sync-description
 ```
 
 Unknown commands, bad values, and extra arguments write an error to stderr and exit nonzero. Key and config payloads use base64. Responses are tab-separated records (`state`, `port`, `address`, `app-bound`, `key`, `autostart`, `password-auth`, `root-login`, `config`), with user-supplied text encoded in base64.

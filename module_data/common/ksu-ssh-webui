@@ -431,12 +431,16 @@ install_config() {
 				if is_sshd_pid "$old_pid"; then
 					kill "$old_pid" 2>/dev/null || true
 				fi
-				( start_sshd 9>&- ) >/dev/null 2>&1 ||
+				( start_sshd 9>&- ) >/dev/null 2>&1 || {
+					update_module_description
 					fail "SSH failed to reload and could not restart. Restored the previous config."
+				}
 			fi
+			update_module_description
 			fail "Could not apply the new config. Restored the previous config."
 		fi
 	fi
+	update_module_description
 }
 
 # Insert before the first Include or Match so WebUI settings beat included files
@@ -589,6 +593,7 @@ settings_set() {
 				0) touch "$DATA_DIR/no-autostart" ;;
 				*) fail "autostart must be 0 or 1" ;;
 			esac
+			update_module_description
 			;;
 		port)
 			case "$value" in *[!0-9]*|'') fail "port must be a number" ;; esac
@@ -640,6 +645,7 @@ start_sshd() {
 		sleep 0.1
 	done
 	[ "$start_ready" -eq 1 ] || fail "sshd failed to start"
+	update_module_description
 }
 
 ipv4_to_proc_hex() {
@@ -1019,6 +1025,49 @@ stop_sshd() {
 		[ -z "$target_pf" ] || rm -f "$target_pf"
 	done
 	rm -f "$ACTIVE_PID_RECORD"
+	update_module_description
+}
+
+update_module_description() {
+	umd_prop=$MODULE_DIR/module.prop
+	[ -f "$umd_prop" ] && [ ! -L "$umd_prop" ] || return 0
+	if service_running; then
+		umd_port=$(effective_listen_port)
+		if bound_listen_endpoint "$running_pid" ""; then
+			umd_port=$bound_port
+		fi
+		umd_pw=$(to_lower "$(config_value PasswordAuthentication yes)")
+		case "$umd_pw" in
+			yes) umd_auth="key + password" ;;
+			*) umd_auth="key only" ;;
+		esac
+		umd_desc="status: running | port $umd_port | $umd_auth"
+	elif [ -e "$DATA_DIR/no-autostart" ]; then
+		umd_desc="status: stopped | autostart off"
+	else
+		umd_desc="status: stopped"
+	fi
+	umd_tmp=$umd_prop.tmp.$$
+	umd_replaced=0
+	: > "$umd_tmp" 2>/dev/null || return 0
+	while IFS= read -r umd_line || [ -n "$umd_line" ]; do
+		umd_line=${umd_line%"$CR"}
+		case "$umd_line" in
+			description=*)
+				if [ "$umd_replaced" -eq 0 ]; then
+					printf 'description=%s\n' "$umd_desc" >> "$umd_tmp"
+					umd_replaced=1
+					continue
+				fi
+				;;
+		esac
+		printf '%s\n' "$umd_line" >> "$umd_tmp"
+	done < "$umd_prop"
+	if [ "$umd_replaced" -eq 0 ]; then
+		printf 'description=%s\n' "$umd_desc" >> "$umd_tmp"
+	fi
+	chmod 644 "$umd_tmp" 2>/dev/null || true
+	mv -f "$umd_tmp" "$umd_prop" 2>/dev/null || rm -f "$umd_tmp"
 }
 
 # Uses running_pid from service_running. Unreadable memberships are not safe.
@@ -1196,5 +1245,9 @@ case "$command" in
 			*) fail "invalid config action" ;;
 		esac
 	;;
+	sync-description)
+		[ "$#" -eq 1 ] || fail "unexpected argument"
+		update_module_description
+		;;
 	*) fail "unknown command" ;;
 esac

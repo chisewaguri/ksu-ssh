@@ -3,5 +3,5 @@ name=KernelSU SSH
 version=v0.29
 versionCode=29
 author=chisewaguri, D4rCM4rC and Contributors
-description=OpenSSH and Rsync for Android with KernelSU / APatch
+description=Mountless SSH for Android
 updateJson=https://raw.githubusercontent.com/chisewaguri/ksu-ssh/main/update.json
