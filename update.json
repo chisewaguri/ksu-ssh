@@ -1,6 +1,6 @@
 {
-    "version": "v0.29",
-    "versionCode": 29,
-    "zipUrl": "https://github.com/chisewaguri/ksu-ssh/releases/download/v0.29/ksu_ssh_v0.29.zip",
+    "version": "v0.30",
+    "versionCode": 30,
+    "zipUrl": "https://github.com/chisewaguri/ksu-ssh/releases/download/v0.30/ksu_ssh_v0.30.zip",
     "changelog": "https://raw.githubusercontent.com/chisewaguri/ksu-ssh/main/CHANGELOG.md"
 }

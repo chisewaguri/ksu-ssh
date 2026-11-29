@@ -1,7 +1,7 @@
 id=ksu-ssh
 name=KernelSU SSH
-version=v0.29
-versionCode=29
+version=v0.30
+versionCode=30
 author=chisewaguri, D4rCM4rC and Contributors
 description=Native OpenSSH server and Rsync with root shell, SFTP, and WebUI
 updateJson=https://raw.githubusercontent.com/chisewaguri/ksu-ssh/main/update.json

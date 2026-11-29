@@ -1,6 +1,18 @@
 ## KernelSU SSH
 
-OpenSSH and Rsync for rooted Android phones running KernelSU or APatch.
+OpenSSH and Rsync for rooted Android phones running KernelSU, APatch, or Magisk.
+
+### v0.30 (2026-11-29)
+
+#### Module
+- add Magisk support with CLI symlinks via `/system/bin`, `action.sh` to launch or install KsuWebUIStandalone or WebUI X, and `PATH`-based `busybox` lookup
+- support KernelSU hot install so SSH starts right after install without rebooting
+- add a dynamic `module.prop` description showing live running/stopped status, port, auth mode, and autostart state, and update the default description
+
+#### WebUI
+- speed up `sshd` process scanning during failed `SIGHUP` config rollback and make sure rollback only tracks the daemon that received `SIGHUP`
+
+---
 
 ### v0.29 (2026-11-28)
 
