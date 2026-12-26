@@ -82,11 +82,12 @@ jobs:
 
       - name: Setup ccache
         run: |
+          sudo mkdir -p /usr/local/lib/ccache-ndk
           for suffix in 24 26 28 30 32 34; do
-            ln -sf $(which ccache) /usr/local/bin/armv7a-linux-androideabi${suffix}-clang
-            ln -sf $(which ccache) /usr/local/bin/aarch64-linux-android${suffix}-clang
-            ln -sf $(which ccache) /usr/local/bin/i686-linux-android${suffix}-clang
-            ln -sf $(which ccache) /usr/local/bin/x86_64-linux-android${suffix}-clang
+            sudo ln -sf $(which ccache) /usr/local/lib/ccache-ndk/armv7a-linux-androideabi${suffix}-clang
+            sudo ln -sf $(which ccache) /usr/local/lib/ccache-ndk/aarch64-linux-android${suffix}-clang
+            sudo ln -sf $(which ccache) /usr/local/lib/ccache-ndk/i686-linux-android${suffix}-clang
+            sudo ln -sf $(which ccache) /usr/local/lib/ccache-ndk/x86_64-linux-android${suffix}-clang
           done
           ccache --max-size=1G --zero-stats
 
@@ -98,15 +99,17 @@ jobs:
           restore-keys: |
             ccache-${{ matrix.arch }}-${{ env.NDK_VER }}-
 
-      - name: Add NDK to PATH
-        run: echo "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
+      - name: Add NDK and ccache wrappers to PATH
+        run: |
+          echo "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
+          echo "/usr/local/lib/ccache-ndk" >> $GITHUB_PATH
 
       - name: Build ${{ matrix.arch }}
         run: |
           set -euo pipefail
           mkdir -p build
           cd build
-          make -f ../all_arches.mk -j$(nproc) copy_${{ matrix.arch }} ANDROID_ROOT=$NDK_PATH
+          make -f ../all_arches.mk -j$(nproc) copy_${{ matrix.arch }} ANDROID_ROOT=$NDK_PATH CCACHE_BIN_DIR=/usr/local/lib/ccache-ndk
           ccache --show-stats
 
       - name: Archive ${{ matrix.arch }} binaries
@@ -177,14 +180,16 @@ jobs:
           grep -q 'webroot/app.js' "$INSPECT/list.txt"
           grep -q 'webroot/style.css' "$INSPECT/list.txt"
           grep -q 'common/ksu-ssh-webui' "$INSPECT/list.txt"
-          grep -q 'arch/arm/bin/sshd' "$INSPECT/list.txt"
-          grep -q 'arch/arm64/bin/sshd' "$INSPECT/list.txt"
-          grep -q 'arch/arm64/bin/sshd-private-devpts' "$INSPECT/list.txt"
-          grep -q 'arch/x86/bin/sshd' "$INSPECT/list.txt"
-          grep -q 'arch/x86_64/bin/sshd' "$INSPECT/list.txt"
-          unzip -q "$ZIP" common/opensshd.init arch/arm64/bin/scp arch/arm64/bin/sshd -d "$INSPECT"
+          for arch in arm arm64 x86 x86_64; do
+            grep -qE "arch/${arch}/bin/sshd$" "$INSPECT/list.txt"
+            grep -qE "arch/${arch}/bin/sshd-private-devpts$" "$INSPECT/list.txt"
+          done
+          unzip -q "$ZIP" common/opensshd.init arch/arm64/bin/scp             arch/arm/bin/sshd arch/arm64/bin/sshd arch/x86/bin/sshd arch/x86_64/bin/sshd             arch/arm/bin/sshd-private-devpts arch/arm64/bin/sshd-private-devpts arch/x86/bin/sshd-private-devpts arch/x86_64/bin/sshd-private-devpts             -d "$INSPECT"
           [ "$(head -n 1 "$INSPECT/common/opensshd.init")" = '#!/system/bin/sh' ]
-          [ -x "$INSPECT/arch/arm64/bin/sshd" ]
+          for arch in arm arm64 x86 x86_64; do
+            [ -x "$INSPECT/arch/${arch}/bin/sshd" ]
+            [ -x "$INSPECT/arch/${arch}/bin/sshd-private-devpts" ]
+          done
           grep -aFq '/data/adb/ssh/bin/ssh' "$INSPECT/arch/arm64/bin/scp"
 
       - name: Generate artifact name
