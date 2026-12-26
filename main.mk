@@ -28,7 +28,7 @@ $(eval $(call save_flags))
 
 define arch-targets
 .PHONY: copy$(PHONY_TARGET_PREFIX)
-copy$(PHONY_TARGET_PREFIX): copy$(PHONY_TARGET_PREFIX)_openssl copy$(PHONY_TARGET_PREFIX)_openssh copy$(PHONY_TARGET_PREFIX)_rsync
+copy$(PHONY_TARGET_PREFIX): copy$(PHONY_TARGET_PREFIX)_openssl copy$(PHONY_TARGET_PREFIX)_openssh copy$(PHONY_TARGET_PREFIX)_rsync $(BUILD_DIR)/usr/bin/sshd-private-devpts
 
 .PHONY: all$(PHONY_TARGET_PREFIX)
 all$(PHONY_TARGET_PREFIX): build$(PHONY_TARGET_PREFIX)_openssl build$(PHONY_TARGET_PREFIX)_openssh build$(PHONY_TARGET_PREFIX)_rsync
