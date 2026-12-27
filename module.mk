@@ -15,19 +15,31 @@ $(BUILD_DIR)/module/stamp.module-staticdata: $(BUILD_DIR)/module/stamp.module-cr
 	cp -R $(ROOT_DIR)/module_data/. $(BUILD_DIR)/module/ksu_ssh/
 	touch $(BUILD_DIR)/module/stamp.module-staticdata
 
-$(BUILD_DIR)/module/stamp.module-binaries: $(BUILD_DIR)/module/stamp.module-created \
-                                           $(INSTALLED_FILES_arm)                   \
-                                           $(INSTALLED_FILES_arm64)                 \
-                                           $(INSTALLED_FILES_x86)                   \
-                                           $(INSTALLED_FILES_x86_64)
+ifeq ($(PREBUILT),1)
+MODULE_BINARIES_PREREQS := $(BUILD_DIR)/module/stamp.module-created
+MODULE_INITSCRIPT_PREREQS := $(BUILD_DIR)/module/stamp.module-created
+else
+MODULE_BINARIES_PREREQS := $(BUILD_DIR)/module/stamp.module-created \
+                           $(INSTALLED_FILES_arm)                   \
+                           $(INSTALLED_FILES_arm64)                 \
+                           $(INSTALLED_FILES_x86)                   \
+                           $(INSTALLED_FILES_x86_64)
+MODULE_INITSCRIPT_PREREQS := $(BUILD_DIR)/arm/openssh/stamp.built \
+                             $(BUILD_DIR)/module/stamp.module-created
+endif
+
+$(BUILD_DIR)/module/stamp.module-binaries: $(MODULE_BINARIES_PREREQS)
+	@for arch in arm arm64 x86 x86_64; do \
+		test -d "$(BUILD_DIR)/$$arch/usr" || { echo "Missing prebuilt $$arch/usr" >&2; exit 1; }; \
+	done
 	cp -r $(BUILD_DIR)/arm/usr    $(BUILD_DIR)/module/ksu_ssh/arch/arm
 	cp -r $(BUILD_DIR)/arm64/usr  $(BUILD_DIR)/module/ksu_ssh/arch/arm64
 	cp -r $(BUILD_DIR)/x86/usr    $(BUILD_DIR)/module/ksu_ssh/arch/x86
 	cp -r $(BUILD_DIR)/x86_64/usr $(BUILD_DIR)/module/ksu_ssh/arch/x86_64
 	touch $(BUILD_DIR)/module/stamp.module-binaries
 
-$(BUILD_DIR)/module/stamp.module-initscript: $(BUILD_DIR)/arm/openssh/stamp.built     \
-                                             $(BUILD_DIR)/module/stamp.module-created
+$(BUILD_DIR)/module/stamp.module-initscript: $(MODULE_INITSCRIPT_PREREQS)
+	test -f "$(BUILD_DIR)/arm/openssh/opensshd.init"
 	sed -e '1s:^#!.*:#!/system/bin/sh:'            \
 	    -e 's#/usr/bin/##'                         \
 	    -e 's#/usr/sbin/##'                        \

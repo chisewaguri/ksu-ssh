@@ -18,8 +18,9 @@ LD=ld
 AS=llvm-as
 AR=llvm-ar
 OPENSSL_ARCH=android-$(ANDROID_ARCH)
-EXTRA_PATH := $(ANDROID_ROOT)/toolchains/llvm/prebuilt/linux-x86_64/bin/
-STRIP=$(EXTRA_PATH)/llvm-strip
+NDK_BIN := $(ANDROID_ROOT)/toolchains/llvm/prebuilt/linux-x86_64/bin
+EXTRA_PATH := $(if $(CCACHE_BIN_DIR),$(CCACHE_BIN_DIR):)$(NDK_BIN)
+STRIP=$(NDK_BIN)/llvm-strip
 
 BUILD_DIR:=$(shell realpath $(BUILD_DIR))
 ARCHIVE_DIR:=$(shell realpath $(ARCHIVE_DIR))
@@ -28,7 +29,7 @@ $(eval $(call save_flags))
 
 define arch-targets
 .PHONY: copy$(PHONY_TARGET_PREFIX)
-copy$(PHONY_TARGET_PREFIX): copy$(PHONY_TARGET_PREFIX)_openssl copy$(PHONY_TARGET_PREFIX)_openssh copy$(PHONY_TARGET_PREFIX)_rsync
+copy$(PHONY_TARGET_PREFIX): copy$(PHONY_TARGET_PREFIX)_openssl copy$(PHONY_TARGET_PREFIX)_openssh copy$(PHONY_TARGET_PREFIX)_rsync $(BUILD_DIR)/usr/bin/sshd-private-devpts
 
 .PHONY: all$(PHONY_TARGET_PREFIX)
 all$(PHONY_TARGET_PREFIX): build$(PHONY_TARGET_PREFIX)_openssl build$(PHONY_TARGET_PREFIX)_openssh build$(PHONY_TARGET_PREFIX)_rsync

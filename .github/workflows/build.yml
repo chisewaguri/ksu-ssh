@@ -15,14 +15,41 @@ on:
       - 'update.json'
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   NDK_VER: r25c
   NDK_PATH: /opt/android-ndk
   CCACHE_DIR: /tmp/ccache
 
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          sh tests/test-webui-controller.sh
+          sh tests/test-webui-static.sh
+          sh tests/test-passwd.sh
+          sh tests/test-password-crypt.sh
+          sh tests/test-uninstall-links.sh
+          sh tests/test-private-devpts.sh
+          node tests/test-webui-bridge.mjs
+          node tests/test-webui-app.mjs stale
+          node tests/test-webui-app.mjs concurrent
+          node tests/test-webui-app.mjs state
+
+  build-arch:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [ arm, arm64, x86, x86_64 ]
 
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +57,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y make wget python3 p7zip-full ccache libssl-dev
+          sudo apt-get install -y make wget python3 ccache libssl-dev
 
       - name: Cache source archives
         uses: actions/cache@v4
@@ -55,44 +82,91 @@ jobs:
 
       - name: Setup ccache
         run: |
-          NDK_BIN="$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          sudo mkdir -p /usr/local/lib/ccache-ndk
           for suffix in 24 26 28 30 32 34; do
-            ln -sf $(which ccache) /usr/local/bin/armv7a-linux-androideabi${suffix}-clang
-            ln -sf $(which ccache) /usr/local/bin/aarch64-linux-android${suffix}-clang
-            ln -sf $(which ccache) /usr/local/bin/i686-linux-android${suffix}-clang
-            ln -sf $(which ccache) /usr/local/bin/x86_64-linux-android${suffix}-clang
+            sudo ln -sf $(which ccache) /usr/local/lib/ccache-ndk/armv7a-linux-androideabi${suffix}-clang
+            sudo ln -sf $(which ccache) /usr/local/lib/ccache-ndk/aarch64-linux-android${suffix}-clang
+            sudo ln -sf $(which ccache) /usr/local/lib/ccache-ndk/i686-linux-android${suffix}-clang
+            sudo ln -sf $(which ccache) /usr/local/lib/ccache-ndk/x86_64-linux-android${suffix}-clang
           done
-          ccache --max-size=2G --zero-stats
+          ccache --max-size=1G --zero-stats
 
       - name: Cache ccache
         uses: actions/cache@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-${{ github.ref_name }}-${{ github.sha }}
+          key: ccache-${{ matrix.arch }}-${{ env.NDK_VER }}-${{ hashFiles('checksums/*.sha512', '*.mk', 'patches/**', 'overlay/**', 'native/**') }}
           restore-keys: |
-            ccache-${{ github.ref_name }}-
-            ccache-
+            ccache-${{ matrix.arch }}-${{ env.NDK_VER }}-
 
-      - name: Add NDK to PATH
-        run: echo "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
+      - name: Add NDK and ccache wrappers to PATH
+        run: |
+          echo "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin" >> $GITHUB_PATH
+          echo "/usr/local/lib/ccache-ndk" >> $GITHUB_PATH
 
-      - name: Build
+      - name: Build ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          sh tests/test-webui-controller.sh
-          sh tests/test-webui-static.sh
-          sh tests/test-passwd.sh
-          sh tests/test-password-crypt.sh
-          sh tests/test-uninstall-links.sh
-          sh tests/test-private-devpts.sh
-          node tests/test-webui-bridge.mjs
-          node tests/test-webui-app.mjs stale
-          node tests/test-webui-app.mjs concurrent
-          node tests/test-webui-app.mjs state
           mkdir -p build
           cd build
-          make -f ../all_arches.mk -j$(nproc) zip ANDROID_ROOT=$NDK_PATH
+          make -f ../all_arches.mk -j$(nproc) copy_${{ matrix.arch }} ANDROID_ROOT=$NDK_PATH CCACHE_BIN_DIR=/usr/local/lib/ccache-ndk
           ccache --show-stats
+
+      - name: Archive ${{ matrix.arch }} binaries
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.arch }}" = "arm" ]; then
+            tar -cf build/arch-arm.tar -C build arm/usr arm/openssh/opensshd.init
+          else
+            tar -cf build/arch-${{ matrix.arch }}.tar -C build ${{ matrix.arch }}/usr
+          fi
+
+      - name: Upload ${{ matrix.arch }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-${{ matrix.arch }}
+          path: build/arch-${{ matrix.arch }}.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  package:
+    needs: [ test, build-arch ]
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y make wget p7zip-full
+
+      - name: Cache source archives
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: dl-${{ hashFiles('checksums/*.sha512') }}
+
+      - name: Download arch artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: arch-*
+          path: arch-artifacts
+          merge-multiple: true
+
+      - name: Extract arch binaries
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          for archive in arch-artifacts/arch-*.tar; do
+            tar -xf "$archive" -C build
+          done
+
+      - name: Package module
+        run: |
+          set -euo pipefail
+          cd build
+          make -f ../all_arches.mk zip PREBUILT=1
 
       - name: Inspect module package
         run: |
@@ -106,10 +180,16 @@ jobs:
           grep -q 'webroot/app.js' "$INSPECT/list.txt"
           grep -q 'webroot/style.css' "$INSPECT/list.txt"
           grep -q 'common/ksu-ssh-webui' "$INSPECT/list.txt"
-          grep -q 'arch/arm64/bin/sshd' "$INSPECT/list.txt"
-          grep -q 'arch/x86_64/bin/sshd' "$INSPECT/list.txt"
-          unzip -q "$ZIP" common/opensshd.init arch/arm64/bin/scp -d "$INSPECT"
+          for arch in arm arm64 x86 x86_64; do
+            grep -qE "arch/${arch}/bin/sshd$" "$INSPECT/list.txt"
+            grep -qE "arch/${arch}/bin/sshd-private-devpts$" "$INSPECT/list.txt"
+          done
+          unzip -q "$ZIP" common/opensshd.init arch/arm64/bin/scp             arch/arm/bin/sshd arch/arm64/bin/sshd arch/x86/bin/sshd arch/x86_64/bin/sshd             arch/arm/bin/sshd-private-devpts arch/arm64/bin/sshd-private-devpts arch/x86/bin/sshd-private-devpts arch/x86_64/bin/sshd-private-devpts             -d "$INSPECT"
           [ "$(head -n 1 "$INSPECT/common/opensshd.init")" = '#!/system/bin/sh' ]
+          for arch in arm arm64 x86 x86_64; do
+            [ -x "$INSPECT/arch/${arch}/bin/sshd" ]
+            [ -x "$INSPECT/arch/${arch}/bin/sshd-private-devpts" ]
+          done
           grep -aFq '/data/adb/ssh/bin/ssh' "$INSPECT/arch/arm64/bin/scp"
 
       - name: Generate artifact name
